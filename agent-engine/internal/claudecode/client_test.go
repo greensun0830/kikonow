@@ -767,6 +767,12 @@ func TestPinnedClaudeMultiBlockIntermediateAndMaxTokens(t *testing.T) {
 	}
 
 	mcpSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Streamable HTTP allows a server to decline the optional SSE GET.
+		// Match the production bridge and other native fixtures, not JSON-decode an empty GET.
+		if r.Method != http.MethodPost {
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
 		var req struct {
 			ID     json.RawMessage `json:"id"`
 			Method string          `json:"method"`
