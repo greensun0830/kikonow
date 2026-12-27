@@ -178,6 +178,9 @@ func validateChannelFor(r *ChannelPut, provider string) error {
 	return nil
 }
 func (s *ChannelService) PutProvider(ctx context.Context, w, a, employee, provider string, r ChannelPut) (ChannelBinding, error) {
+	return s.putProvider(ctx, w, a, employee, provider, r, nil)
+}
+func (s *ChannelService) putProvider(ctx context.Context, w, a, employee, provider string, r ChannelPut, identity *ChannelCredentialIdentity) (ChannelBinding, error) {
 	var out ChannelBinding
 	if !agentUUID(w) || !agentUUID(employee) {
 		return out, Fail("invalid_channel", 400, "员工或工作区标识无效")
@@ -219,6 +222,18 @@ func (s *ChannelService) PutProvider(ctx context.Context, w, a, employee, provid
 		if !create && current.AppID != r.AppID {
 			out.TenantID = ""
 			out.BotID = ""
+		}
+		// Only signed provider evidence can pin a manual Feishu binding. Compare
+		// under the same workspace transaction: an inbound event may have pinned
+		// the identity between credential test and save without changing revision.
+		if identity != nil {
+			if provider != "feishu" || !identity.validFeishu() {
+				return Fail("channel_test_required", 409, "请先验证当前渠道凭据后再保存")
+			}
+			if (out.TenantID != "" && out.TenantID != identity.TenantID) || (out.BotID != "" && out.BotID != identity.BotID) {
+				return Fail("channel_identity_conflict", 409, "飞书应用身份与原连接不一致，请核对凭据或重新换绑")
+			}
+			out.TenantID, out.BotID = identity.TenantID, identity.BotID
 		}
 		out.Revision = r.Version + 1
 		out.AppID = r.AppID

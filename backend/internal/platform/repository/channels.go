@@ -81,7 +81,14 @@ func (t *channelTx) Get(ctx context.Context, a string) (service.ChannelBinding, 
 	return t.GetProvider(ctx, a, "feishu")
 }
 func (t *channelTx) GetProvider(ctx context.Context, a, provider string) (service.ChannelBinding, error) {
-	return scanChannel(t.tx.QueryRowContext(ctx, `SELECT `+channelColumns+` FROM platform_channel_bindings WHERE workspace_id=$1 AND agent_id=$2 AND provider=$3`, t.workspace, a, provider))
+	query := `SELECT ` + channelColumns + ` FROM platform_channel_bindings WHERE workspace_id=$1 AND agent_id=$2 AND provider=$3`
+	// Hub status reports pin identity without changing config_revision. Hold the
+	// binding row through a config write's comparison and Save so neither path
+	// can replace an identity learned by the other in the meantime.
+	if t.write {
+		query += ` FOR UPDATE`
+	}
+	return scanChannel(t.tx.QueryRowContext(ctx, query, t.workspace, a, provider))
 }
 
 func (s *ChannelStore) WithBindingRead(ctx context.Context, w string, fn func(service.ChannelTx) error) error {

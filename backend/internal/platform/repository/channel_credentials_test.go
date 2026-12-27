@@ -13,7 +13,12 @@ import (
 
 type manualCredentialProbe struct{}
 
-func (manualCredentialProbe) Verify(context.Context, string, string, string) error { return nil }
+func (manualCredentialProbe) Verify(_ context.Context, provider, id, _ string) (service.ChannelCredentialIdentity, error) {
+	if provider == "feishu" {
+		return service.ChannelCredentialIdentity{TenantID: "tenant-" + id, BotID: "ou_" + id}, nil
+	}
+	return service.ChannelCredentialIdentity{}, nil
+}
 func TestManualChannelCredentialsHTTPAndConcurrentSave(t *testing.T) {
 	for _, provider := range []string{"feishu", "dingtalk", "wecom"} {
 		t.Run(provider, func(t *testing.T) {
@@ -86,7 +91,7 @@ func TestManualChannelCredentialsHTTPAndConcurrentSave(t *testing.T) {
 			if e != nil {
 				t.Fatal(e)
 			}
-			if b.Applied.Status != "pending" || b.IdentityConfirmed {
+			if b.Applied.Status != "pending" || b.IdentityConfirmed != (provider == "feishu") {
 				t.Fatal("invented ready", b)
 			}
 			q.Version = b.Revision
@@ -118,5 +123,36 @@ func TestManualChannelCredentialsHTTPAndConcurrentSave(t *testing.T) {
 				t.Fatal("revoked save", o.Code)
 			}
 		})
+	}
+}
+
+func TestManualFeishuGroupDiscoveryImmediatelyAfterSave(t *testing.T) {
+	db, _, _, w, actor, agent, _ := managerFixture(t)
+	ctx := t.Context()
+	channels := &service.ChannelService{Store: NewChannelStore(db), Secret: []byte(strings.Repeat("p", 32)), CredentialProbe: manualCredentialProbe{}}
+	q := service.ChannelCredentialTest{AppID: "cli_group_test", AppSecret: "synthetic-secret"}
+	proof, err := channels.TestCredentials(ctx, w, actor, agent, "feishu", q)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := channels.PutManual(ctx, w, actor, agent, "feishu", service.ChannelPut{AppID: q.AppID, AppSecret: &q.AppSecret, Enabled: true, History: service.ChannelHistory{Limit: 20}, Access: service.ChannelAccess{Mode: "all"}}, proof.Receipt, false)
+	if err != nil || !b.IdentityConfirmed || b.Applied.Status != "pending" {
+		t.Fatal(b, err)
+	}
+	b, err = channels.GetProvider(ctx, w, actor, agent, "feishu")
+	if err != nil || b.TenantID != "tenant-cli_group_test" || b.BotID != "ou_cli_group_test" {
+		t.Fatal(b, err)
+	}
+	calls := 0
+	d := &service.ChannelGroupDiscovery{Channels: channels, Store: &ChannelGroupCache{DB: db}, Secret: []byte(strings.Repeat("p", 32)), Provider: feishuGroupListFunc(func(_ context.Context, app, secret, tenant, cursor string) (service.ChannelGroupPage, error) {
+		calls++
+		if app != q.AppID || tenant != b.TenantID {
+			t.Error("wrong identity")
+		}
+		return service.ChannelGroupPage{Items: []service.ChannelGroupItem{{ID: "oc_fixture", Name: "Fixture"}}}, nil
+	})}
+	out, err := d.Discover(ctx, w, actor, agent, "")
+	if err != nil || calls != 1 || len(out.Items) != 1 || out.Items[0].SelectionToken == "" {
+		t.Fatal(out, calls, err)
 	}
 }

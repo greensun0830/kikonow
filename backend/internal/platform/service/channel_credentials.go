@@ -13,8 +13,25 @@ import (
 // ChannelCredentialProbe authenticates application credentials without opening a
 // bot transport, sending messages, persisting bindings, or claiming permissions.
 type ChannelCredentialProbe interface {
-	Verify(context.Context, string, string, string) error
+	Verify(context.Context, string, string, string) (ChannelCredentialIdentity, error)
 }
+
+// ChannelCredentialIdentity is provider-verified identity evidence, never supplied
+// by the browser directly. Non-Feishu probes leave it empty.
+type ChannelCredentialIdentity struct {
+	TenantID string `json:"tenant_id,omitempty"`
+	BotID    string `json:"bot_id,omitempty"`
+}
+
+func (i ChannelCredentialIdentity) validFeishu() bool {
+	for _, v := range []string{i.TenantID, i.BotID} {
+		if v == "" || strings.TrimSpace(v) != v || len(v) > 200 || strings.ContainsAny(v, "\r\n\x00") {
+			return false
+		}
+	}
+	return true
+}
+
 type ChannelCredentialTest struct {
 	Version   int64  `json:"version"`
 	AppID     string `json:"app_id"`
@@ -27,8 +44,9 @@ type ChannelCredentialReceipt struct {
 	ExpiresAt        *time.Time `json:"expires_at,omitempty"`
 }
 type channelReceiptClaim struct {
-	Fingerprint string `json:"fingerprint"`
-	Expires     int64  `json:"expires"`
+	Fingerprint string                    `json:"fingerprint"`
+	Expires     int64                     `json:"expires"`
+	Identity    ChannelCredentialIdentity `json:"identity,omitempty"`
 }
 
 func (s *ChannelService) credentialNow() time.Time {
@@ -101,8 +119,15 @@ func (s *ChannelService) TestCredentials(ctx context.Context, w, a, employee, pr
 	if len(s.Secret) < 32 || s.CredentialProbe == nil {
 		return out, Fail("channel_validation_unavailable", 503, "渠道凭据验证暂不可用")
 	}
-	if err := s.CredentialProbe.Verify(ctx, provider, q.AppID, q.AppSecret); err != nil {
+	identity, err := s.CredentialProbe.Verify(ctx, provider, q.AppID, q.AppSecret)
+	if err != nil {
 		return out, err
+	}
+	if provider == "feishu" && !identity.validFeishu() {
+		return out, Fail("feishu_identity_unconfirmed", 409, "无法确认飞书租户与机器人身份，请检查应用的租户信息读取权限后重试")
+	}
+	if provider != "feishu" {
+		identity = ChannelCredentialIdentity{}
 	}
 	// Do not issue usable evidence after revocation or a concurrent binding change.
 	if _, err := s.credentialCurrent(ctx, w, a, employee, provider, q.Version); err != nil {
@@ -114,7 +139,7 @@ func (s *ChannelService) TestCredentials(ctx context.Context, w, a, employee, pr
 	if err != nil {
 		return out, err
 	}
-	claim, err := json.Marshal(channelReceiptClaim{Fingerprint: fingerprint, Expires: expires.Unix()})
+	claim, err := json.Marshal(channelReceiptClaim{Fingerprint: fingerprint, Expires: expires.Unix(), Identity: identity})
 	if err != nil {
 		return out, err
 	}
@@ -124,34 +149,41 @@ func (s *ChannelService) TestCredentials(ctx context.Context, w, a, employee, pr
 	return out, nil
 }
 func (s *ChannelService) verifyCredentialReceipt(w, a, employee, provider string, q ChannelCredentialTest, receipt string) error {
+	_, err := s.credentialReceiptIdentity(w, a, employee, provider, q, receipt)
+	return err
+}
+func (s *ChannelService) credentialReceiptIdentity(w, a, employee, provider string, q ChannelCredentialTest, receipt string) (ChannelCredentialIdentity, error) {
 	invalid := func() error { return Fail("channel_test_required", 409, "请先验证当前渠道凭据后再保存") }
 	if len(s.Secret) < 32 || len(receipt) > 2048 {
-		return invalid()
+		return ChannelCredentialIdentity{}, invalid()
 	}
 	parts := strings.Split(receipt, ".")
 	if len(parts) != 2 {
-		return invalid()
+		return ChannelCredentialIdentity{}, invalid()
 	}
 	raw, e := base64.RawURLEncoding.DecodeString(parts[0])
 	if e != nil {
-		return invalid()
+		return ChannelCredentialIdentity{}, invalid()
 	}
 	sig, e := base64.RawURLEncoding.DecodeString(parts[1])
 	if e != nil || !hmac.Equal(sig, s.credentialMAC(raw)) {
-		return invalid()
+		return ChannelCredentialIdentity{}, invalid()
 	}
 	var claim channelReceiptClaim
 	if json.Unmarshal(raw, &claim) != nil || claim.Expires <= s.credentialNow().Unix() || claim.Expires > s.credentialNow().Add(5*time.Minute).Unix() {
-		return invalid()
+		return ChannelCredentialIdentity{}, invalid()
 	}
 	fingerprint, err := s.credentialFingerprint(w, a, employee, provider, q)
 	if err != nil {
-		return invalid()
+		return ChannelCredentialIdentity{}, invalid()
 	}
 	if !hmac.Equal([]byte(claim.Fingerprint), []byte(fingerprint)) {
-		return invalid()
+		return ChannelCredentialIdentity{}, invalid()
 	}
-	return nil
+	if provider == "feishu" && !claim.Identity.validFeishu() {
+		return ChannelCredentialIdentity{}, invalid()
+	}
+	return claim.Identity, nil
 }
 
 // PutManual is the browser credential boundary. Trusted registration services
@@ -171,12 +203,17 @@ func (s *ChannelService) PutManual(ctx context.Context, w, a, employee, provider
 	if current.ID != "" && current.AppID != q.AppID && !confirmedImpact {
 		return empty, Fail("channel_rebind_confirmation_required", 409, "更换机器人需确认对原渠道身份和配置的影响")
 	}
+	var identity *ChannelCredentialIdentity
 	if q.AppSecret != nil && provider != "wecom" {
-		if err = s.verifyCredentialReceipt(w, a, employee, provider, ChannelCredentialTest{Version: q.Version, AppID: q.AppID, AppSecret: *q.AppSecret}, receipt); err != nil {
+		proof, err := s.credentialReceiptIdentity(w, a, employee, provider, ChannelCredentialTest{Version: q.Version, AppID: q.AppID, AppSecret: *q.AppSecret}, receipt)
+		if err != nil {
 			return empty, err
+		}
+		if provider == "feishu" {
+			identity = &proof
 		}
 	}
 	// PutProvider rechecks actor membership and the exact binding revision inside
 	// its transaction; a replay or concurrent save cannot reuse the old evidence.
-	return s.PutProvider(ctx, w, a, employee, provider, q)
+	return s.putProvider(ctx, w, a, employee, provider, q, identity)
 }

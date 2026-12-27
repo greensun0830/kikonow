@@ -4,15 +4,15 @@
 
 ## API 与裁决点
 
-- `POST /api/v1/workspaces/{workspace_id}/agents/{agent_id}/channels/{provider}/test-connection` 接收 `version`、`app_id`、`app_secret`。飞书调用官方 tenant token HTTP 接口、钉钉调用官方 accessToken HTTP 接口；不创建长连接、不发送消息、不保存绑定。验证前后核验工作区管理员权限、员工归属及当前绑定版本。
-- 飞书/钉钉成功返回 `credential_status=verified`、`receipt`、`tested_at`、`expires_at`。回执有效 5 分钟，以平台秘钥派生 HMAC 绑定操作者、工作区、员工、渠道、版本、完整凭据；不包含明文凭据或提供方 token。无内存会话依赖，滚动重启可继续使用；平台秘钥改变会使回执失效。
+- `POST /api/v1/workspaces/{workspace_id}/agents/{agent_id}/channels/{provider}/test-connection` 接收 `version`、`app_id`、`app_secret`。飞书调用官方 tenant token HTTP 接口，并用同一 token 读取 `/bot/v3/info` 的机器人 `open_id` 和 `/tenant/v2/tenant/query` 的 `tenant_key`（需既有 `tenant:tenant:readonly` 权限；不使用 `display_id`）；钉钉调用官方 accessToken HTTP 接口；一次验证的全部 HTTP 请求共用 15 秒上限，不创建长连接、不发送消息、不保存绑定。验证前后核验工作区管理员权限、员工归属及当前绑定版本。
+- 飞书/钉钉成功返回 `credential_status=verified`、`receipt`、`tested_at`、`expires_at`。回执有效 5 分钟，以平台秘钥派生 HMAC 绑定操作者、工作区、员工、渠道、版本、完整凭据；飞书回执还签名绑定已确认的租户和机器人身份。不包含明文凭据或提供方 token。旧版飞书回执若缺少身份字段，需重新验证。无内存会话依赖，滚动重启可继续使用；平台秘钥改变会使回执失效。
 - 企微返回 `credential_status=format_only`，没有认证回执，不建立临时 WS，避免新连接踢掉已有连接。
-- 现有渠道 `PUT` 增加 `test_receipt`。飞书/钉钉提交新 `app_secret` 必须提供对应回执；无新凭据的启停更新无需重新认证。企微凭据保存仍只做格式校验。
+- 现有渠道 `PUT` 增加 `test_receipt`。飞书/钉钉提交新 `app_secret` 必须提供对应回执；无新凭据的启停更新无需重新认证并保留身份。已有未确认身份的手工飞书绑定可用原 App ID/Secret 重新测试并保存，无需更换应用。企微凭据保存仍只做格式校验。
 - 更改已保存 `app_id` 需 `confirmed_impact=true`。复用已有凭据加密、身份代次递增、配置版本、统一策略投影逻辑，不新增解绑接口。
 - 渠道 GET 携带 `include_rebind_impact=true` 时，同一只读快照返回当前代次受影响的使用范围条目数、能力包、群共享和触发器通知规则，供换绑确认展示。工作区 Web 确认人使用独立身份。
-- 保存事务再次检查当前管理权限及原配置版本。重复回执/同版本并发只能一个成功，其余 409，不用最新版本自动覆盖。候选验证失败不改变旧绑定。过期、改动凭据/作用域的回执返回 `channel_test_required`。
+- 保存事务再次检查当前管理权限及原配置版本。重复回执/同版本并发只能一个成功，其余 409，不用最新版本自动覆盖。候选验证失败不改变旧绑定。同一应用保存时在绑定行锁下检查现有租户和机器人身份，冲突返回 409；成功将身份与凭据一起保存，不依赖首条消息或 WS 状态上报。过期、改动凭据/作用域的回执返回 `channel_test_required`。
 
-保存响应保持 `applied.status=pending`；不将 token 验证写成 connected 或 permissions ready。由实际 EventHub 状态和权限诊断独立提供连接/权限证据。网络超时、限流及提供方错误只返回安全错误码，不记录或回传提供方响应正文。
+保存响应保持 `applied.status=pending`；飞书可已确认身份，但不将 token/身份验证写成 connected 或 permissions ready。由实际 EventHub 状态和权限诊断独立提供连接/权限证据。网络超时、限流及提供方错误只返回安全错误码，不记录或回传提供方响应正文。
 
 换绑后，旧代次的人员、部门、群引用继续保留供核对，实际授权跳过这些条目。员工使用模式、能力包场景和剩余名单照常判定。旧黑名单失效可能扩大范围，群共享和定时通知跳过涉及旧身份的方向或目标。仍属于当前代次的规则继续按现有身份与目录证据判定。
 

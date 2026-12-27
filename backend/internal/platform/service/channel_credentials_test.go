@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"strings"
@@ -11,7 +12,13 @@ import (
 
 type credentialProbeFunc func(context.Context, string, string, string) error
 
-func (f credentialProbeFunc) Verify(c context.Context, p, i, s string) error { return f(c, p, i, s) }
+func (f credentialProbeFunc) Verify(c context.Context, p, i, s string) (ChannelCredentialIdentity, error) {
+	err := f(c, p, i, s)
+	if p == "feishu" && err == nil {
+		return ChannelCredentialIdentity{TenantID: "tenant-" + i, BotID: "ou_" + i}, nil
+	}
+	return ChannelCredentialIdentity{}, err
+}
 
 type credentialMemory struct{ channelMemory }
 
@@ -83,7 +90,7 @@ func TestChannelCredentialEvidenceAndRebind(t *testing.T) {
 			if e != nil {
 				t.Fatal(e)
 			}
-			if saved.Applied.Status != "pending" || saved.IdentityConfirmed {
+			if saved.Applied.Status != "pending" || saved.IdentityConfirmed != (provider == "feishu") {
 				t.Fatal("save fabricated connection")
 			}
 			if _, e = s.PutManual(context.Background(), w, "actor", employee, provider, save, evidence.Receipt, false); e == nil {
@@ -99,7 +106,7 @@ func TestChannelCredentialEvidenceAndRebind(t *testing.T) {
 				t.Fatal("rebind without confirmation")
 			}
 			rebound, e := s.PutManual(context.Background(), w, "actor", employee, provider, credentialTestPut(q), evidence.Receipt, true)
-			if e != nil || rebound.IdentityEpoch != saved.IdentityEpoch+1 {
+			if e != nil || rebound.IdentityEpoch != saved.IdentityEpoch+1 || provider == "feishu" && (rebound.TenantID != "tenant-cli_other" || rebound.BotID != "ou_cli_other") {
 				t.Fatal("rebind", e)
 			}
 		})
@@ -141,5 +148,70 @@ func TestManualChannelSecretRejectsPlaceholders(t *testing.T) {
 	secret := "real-secret"
 	if validateManualChannelSecret(&secret) != nil || validateManualChannelSecret(nil) != nil {
 		t.Fatal("valid secret rejected")
+	}
+}
+
+func TestManualFeishuIdentityEvidenceFencesExistingBinding(t *testing.T) {
+	const w = "11111111-1111-4111-8111-111111111111"
+	const employee = "22222222-2222-4222-8222-222222222222"
+	ctx := context.Background()
+	m := &credentialMemory{channelMemory: channelMemory{actor: Member{Role: "owner", Status: "active"}}}
+	s := &ChannelService{Store: m, Secret: []byte(strings.Repeat("s", 32)), CredentialProbe: credentialProbeFunc(func(context.Context, string, string, string) error { return nil })}
+	q := ChannelCredentialTest{AppID: "cli_test", AppSecret: "synthetic-secret"}
+	// Legacy unconfirmed binding can be completed with the same app and signed evidence.
+	old, err := s.PutProvider(ctx, w, "actor", employee, "feishu", credentialTestPut(q))
+	if err != nil || old.IdentityConfirmed {
+		t.Fatal(old, err)
+	}
+	q.Version = old.Revision
+	proof, err := s.TestCredentials(ctx, w, "actor", employee, "feishu", q)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// An inbound event may pin identity after credential verification without revising the binding.
+	m.row.TenantID = "foreign-tenant"
+	m.row.BotID = "foreign-bot"
+	if _, err = s.PutManual(ctx, w, "actor", employee, "feishu", credentialTestPut(q), proof.Receipt, false); err == nil {
+		t.Fatal("credential receipt overwrote pinned identity")
+	}
+	if m.row.TenantID != "foreign-tenant" || m.row.Revision != old.Revision {
+		t.Fatal("conflicting save changed binding")
+	}
+	m.row.TenantID = ""
+	m.row.BotID = ""
+	confirmed, err := s.PutManual(ctx, w, "actor", employee, "feishu", credentialTestPut(q), proof.Receipt, false)
+	if err != nil || !confirmed.IdentityConfirmed || confirmed.IdentityEpoch != old.IdentityEpoch || confirmed.TenantID != "tenant-cli_test" || confirmed.BotID != "ou_cli_test" {
+		t.Fatal(confirmed, err)
+	}
+	// Ordinary enable/disable changes do not request new credentials or destroy verified identity.
+	toggle := credentialTestPut(q)
+	toggle.AppSecret = nil
+	toggle.Version = confirmed.Revision
+	toggle.Enabled = true
+	saved, err := s.PutManual(ctx, w, "actor", employee, "feishu", toggle, "", false)
+	if err != nil || !saved.IdentityConfirmed || saved.TenantID != confirmed.TenantID || saved.BotID != confirmed.BotID {
+		t.Fatal(saved, err)
+	}
+}
+
+func TestOldFeishuReceiptWithoutIdentityRequiresRetest(t *testing.T) {
+	const w = "11111111-1111-4111-8111-111111111111"
+	const employee = "22222222-2222-4222-8222-222222222222"
+	s := &ChannelService{Secret: []byte(strings.Repeat("s", 32))}
+	q := ChannelCredentialTest{AppID: "cli_test", AppSecret: "synthetic-secret"}
+	for _, provider := range []string{"feishu", "dingtalk"} {
+		fp, err := s.credentialFingerprint(w, "actor", employee, provider, q)
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw, err := json.Marshal(map[string]any{"fingerprint": fp, "expires": s.credentialNow().Add(4 * time.Minute).Unix()})
+		if err != nil {
+			t.Fatal(err)
+		}
+		receipt := base64.RawURLEncoding.EncodeToString(raw) + "." + base64.RawURLEncoding.EncodeToString(s.credentialMAC(raw))
+		err = s.verifyCredentialReceipt(w, "actor", employee, provider, q, receipt)
+		if (provider == "feishu") != (err != nil) {
+			t.Fatal(provider, err)
+		}
 	}
 }
