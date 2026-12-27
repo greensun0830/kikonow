@@ -78,7 +78,11 @@ func (s *Store) ReportTaskResult(ctx context.Context, r service.TaskResult) (ser
 		return service.TaskReport{}, err
 	}
 	if scheduleID != "" {
-		src.schedule = scheduledNotice(scheduleTitle, scheduleID, scheduledFor.Time)
+		var zone string
+		if err = s.DB.QueryRowContext(ctx, "SELECT "+noticeTimezoneSQL).Scan(&zone); err != nil {
+			return service.TaskReport{}, err
+		}
+		src.schedule = scheduledNotice(scheduleTitle, scheduleID, scheduledFor.Time, zone)
 	}
 	if _, err = s.DB.ExecContext(ctx, `INSERT INTO manager_task_reports(id,workspace_id,source_input_id,source_turn_id,target_session_id,status,origin_chat_input_id)
  VALUES($1,$2,$3,$4,$5,'received',$6) ON CONFLICT(source_input_id,target_session_id) DO NOTHING`,

@@ -38,7 +38,7 @@ func testScheduledTaskReportDetail(t *testing.T, description, outcome, wantReply
 	reviewExec(t, db, `INSERT INTO manager_chat_schedule_runs(schedule_id,due,task_id,status)
  SELECT $1,$2,task_id,'accepted' FROM manager_sessions WHERE id=$3`, id, due, issue.SessionID)
 	task, report, turn := startDetailReport(t, db, store, issue)
-	const heading = "[系统消息] 定时任务 · Daily review · 2026-12-23 03:00:00 UTC"
+	const heading = "[系统消息] 定时任务 · Daily review · 2026-12-23 11:00:00"
 	got := callReportDetailTool(t, store, report, task, description)
 	if got["status"] != "accepted" {
 		t.Fatal(got)

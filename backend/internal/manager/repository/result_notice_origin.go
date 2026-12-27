@@ -16,12 +16,13 @@ import (
 )
 
 type triggerEventNotice struct {
-	TriggerName string                      `json:"trigger_name,omitempty"`
-	Issue       *service.TriggerGithubIssue `json:"github_issue,omitempty"`
-	Name        string                      `json:"name,omitempty"`
-	Action      string                      `json:"action,omitempty"`
-	Business    string                      `json:"business_key,omitempty"`
-	Entity      string                      `json:"entity_id,omitempty"`
+	TriggerName     string                      `json:"trigger_name,omitempty"`
+	DisplayTimezone string                      `json:"display_timezone,omitempty"`
+	Issue           *service.TriggerGithubIssue `json:"github_issue,omitempty"`
+	Name            string                      `json:"name,omitempty"`
+	Action          string                      `json:"action,omitempty"`
+	Business        string                      `json:"business_key,omitempty"`
+	Entity          string                      `json:"entity_id,omitempty"`
 }
 
 func snapshotTriggerEventNotice(b service.Trigger, q service.TriggerAcceptance) triggerEventNotice {
@@ -100,8 +101,9 @@ func noticeIdentifierRune(r rune) bool {
 }
 
 type resultNoticeOrigin struct {
-	label string
-	link  string
+	label       string
+	link        string
+	displayTime string
 }
 
 type scheduledResultNotice struct {
@@ -117,7 +119,7 @@ func (v scheduledResultNotice) origin() resultNoticeOrigin {
 	if v.ScheduledFor != "" {
 		label += " · " + v.ScheduledFor
 	}
-	return resultNoticeOrigin{label: label}
+	return resultNoticeOrigin{label: label, displayTime: v.ScheduledFor}
 }
 
 // The report input is already authenticated and linked to the original Task.
@@ -134,6 +136,29 @@ func scheduledReportOrigin(reportInput string) resultNoticeOrigin {
 		return resultNoticeOrigin{}
 	}
 	return report.Schedule.origin()
+}
+
+// The event label was constructed by Manager from the accepted occurrence,
+// not supplied by the model. Use it for the delivered result as well as the
+// report input so Web and IM show the same trusted time and source.
+func triggerReportOrigin(reportInput string) resultNoticeOrigin {
+	start := strings.IndexByte(reportInput, '{')
+	if start < 0 {
+		return resultNoticeOrigin{}
+	}
+	var report struct {
+		Trigger triggerReportSource `json:"trigger"`
+	}
+	if json.Unmarshal([]byte(reportInput[start:]), &report) != nil {
+		return resultNoticeOrigin{}
+	}
+	// Already admitted reports using the previous format retain their delivery
+	// text; newly projected reports carry a trusted display_time snapshot.
+	event := report.Trigger.Event
+	if report.Trigger.DisplayTime == "" || event == "" {
+		return resultNoticeOrigin{}
+	}
+	return resultNoticeOrigin{label: event}
 }
 
 func (o resultNoticeOrigin) heading() string {
@@ -154,16 +179,42 @@ func prependResultNotice(origin resultNoticeOrigin, body string) string {
 	return body
 }
 
+// Keep the old UTC layout solely for identifying historical task titles.
 const noticeScheduleTime = "2006-01-02 15:04:05 UTC"
+const noticeDisplayTime = "2006-01-02 15:04:05"
 
-func scheduleResultNotice(name, id string, due time.Time) resultNoticeOrigin {
-	return scheduledNotice(name, id, due).origin()
+func displayNoticeTime(at time.Time, zone string) string {
+	if at.IsZero() {
+		return ""
+	}
+	loc, err := service.ScheduleLocation(zone)
+	if err != nil {
+		// A malformed legacy setting must not prevent a result notification.
+		loc, _ = service.ScheduleLocation("")
+	}
+	if loc == nil {
+		loc = time.UTC
+	}
+	return at.In(loc).Format(noticeDisplayTime)
 }
 
-func scheduledNotice(name, id string, due time.Time) scheduledResultNotice {
+const noticeTimezoneSQL = `COALESCE((SELECT timezone FROM platform_timezone_settings WHERE singleton),'Asia/Shanghai')`
+
+func withNoticeTime(label string, at time.Time, zone string) string {
+	if formatted := displayNoticeTime(at, zone); formatted != "" {
+		return label + " · " + formatted
+	}
+	return label
+}
+
+func scheduleResultNotice(name, id string, due time.Time, zone string) resultNoticeOrigin {
+	return scheduledNotice(name, id, due, zone).origin()
+}
+
+func scheduledNotice(name, id string, due time.Time, zone string) scheduledResultNotice {
 	v := scheduledResultNotice{Name: cmp.Or(noticeField(name, 100), noticeField(id, 100))}
 	if !due.IsZero() {
-		v.ScheduledFor = due.UTC().Format(noticeScheduleTime)
+		v.ScheduledFor = displayNoticeTime(due, zone)
 	}
 	return v
 }
@@ -171,7 +222,7 @@ func scheduledNotice(name, id string, due time.Time) scheduledResultNotice {
 // Use the accepted event, including after handoff to a different employee.
 // Only the formatted, allowlisted event fields are included in the report.
 func loadTriggerReport(ctx context.Context, tx *sql.Tx, notice string, src *reportSource, result *service.TaskResult) error {
-	var eventID, action, eventName, title, legacyRepo string
+	var eventID, action, eventName, title, legacyRepo, zone string
 	var raw []byte
 	var due sql.NullTime
 	bg := &triggerReportSource{}
@@ -184,7 +235,7 @@ func loadTriggerReport(ctx context.Context, tx *sql.Tx, notice string, src *repo
  CASE WHEN b.version=n.trigger_version THEN b.name END,''),
  COALESCE(e.event_id,''),COALESCE(e.action,''),COALESCE(p.event_name,''),COALESCE(k.card_title,s.title,''),
  CASE WHEN e.binding_version=b.version AND b.config->>'adapter'='github_issue' THEN COALESCE(b.config->>'repository','') ELSE '' END,
- e.payload,e.occurred_at
+ e.payload,e.occurred_at,`+noticeTimezoneSQL+`
  FROM manager_trigger_notifications n JOIN manager_tasks k ON k.id=n.task_id
  JOIN manager_triggers b ON b.id=k.trigger_id AND b.workspace_id=k.workspace_id
  JOIN manager_inputs i ON i.id=n.source_input_id AND i.workspace_id=k.workspace_id
@@ -196,7 +247,7 @@ func loadTriggerReport(ctx context.Context, tx *sql.Tx, notice string, src *repo
    AND e.task_id=k.id AND e.trigger_id=b.id AND e.workspace_id=k.workspace_id AND e.status='accepted'
  LEFT JOIN manager_webhook_payloads p ON p.event_id=e.id
  WHERE n.id=$1`, notice).Scan(&src.task, &src.input, &result.TurnID, &src.status, &src.text, &src.background, &src.unknown, &src.queued, &src.reasonCode, &bg.Kind, &bg.Name,
-		&eventID, &action, &eventName, &title, &legacyRepo, &raw, &due)
+		&eventID, &action, &eventName, &title, &legacyRepo, &raw, &due, &zone)
 	if err != nil {
 		return err
 	}
@@ -204,14 +255,15 @@ func loadTriggerReport(ctx context.Context, tx *sql.Tx, notice string, src *repo
 		bg.OccurredAt = &due.Time
 	}
 	bg.Name = noticeField(bg.Name, 100)
-	origin := formatTriggerEventNotice(bg.Kind, eventID, action, eventName, title, legacyRepo, due.Time, raw)
+	origin := formatTriggerEventNotice(bg.Kind, eventID, action, eventName, title, legacyRepo, due.Time, raw, zone)
 	bg.Event = strings.TrimPrefix(origin.heading(), "[系统消息] ")
+	bg.DisplayTime = origin.displayTime
 	src.trigger = bg
 	src.text = strings.TrimPrefix(src.text, "[系统消息]")
 	return nil
 }
 
-func formatTriggerEventNotice(kind, eventID, action, eventName, title, legacyRepo string, due time.Time, raw []byte) resultNoticeOrigin {
+func formatTriggerEventNotice(kind, eventID, action, eventName, title, legacyRepo string, due time.Time, raw []byte, fallbackZone string) resultNoticeOrigin {
 	type eventPayload struct {
 		service.TriggerCommand
 		Notice triggerEventNotice `json:"notification_context"`
@@ -222,9 +274,10 @@ func formatTriggerEventNotice(kind, eventID, action, eventName, title, legacyRep
 		saved = eventPayload{}
 	}
 	v := saved.Notice
+	zone := cmp.Or(v.DisplayTimezone, fallbackZone)
 	if kind == "schedule" {
 		name := cmp.Or(v.Name, strings.TrimSuffix(title, " · "+due.UTC().Format(noticeScheduleTime)))
-		return scheduleResultNotice(name, noticeField(eventID, 100), due)
+		return scheduleResultNotice(name, noticeField(eventID, 100), due, zone)
 	}
 	if v.Issue == nil && legacyRepo != "" {
 		v.Issue = legacyGithubIssue(legacyRepo, saved.Description)
@@ -235,7 +288,7 @@ func formatTriggerEventNotice(kind, eventID, action, eventName, title, legacyRep
 			if title := noticeField(issue.Title, 160); title != "" {
 				label += " · " + title
 			}
-			return resultNoticeOrigin{label: label, link: fmt.Sprintf("https://github.com/%s/issues/%d", repo, issue.Number)}
+			return resultNoticeOrigin{label: withNoticeTime(label, due, zone), displayTime: displayNoticeTime(due, zone), link: fmt.Sprintf("https://github.com/%s/issues/%d", repo, issue.Number)}
 		}
 	}
 	business := ""
@@ -261,7 +314,7 @@ func formatTriggerEventNotice(kind, eventID, action, eventName, title, legacyRep
 			parts = append(parts, clean)
 		}
 	}
-	return resultNoticeOrigin{label: strings.Join(parts, " · ")}
+	return resultNoticeOrigin{label: withNoticeTime(strings.Join(parts, " · "), due, zone), displayTime: displayNoticeTime(due, zone)}
 }
 
 func legacyGithubIssue(repo, description string) *service.TriggerGithubIssue {

@@ -73,8 +73,13 @@ func TestTriggerAtomicIdentityReplayAndTaskActions(t *testing.T) {
 		t.Fatal("conflicting event accepted")
 	}
 	var title string
-	if e = st.DB.QueryRow(`SELECT title FROM manager_sessions WHERE id=$1`, first.SessionID).Scan(&title); e != nil || !strings.HasPrefix(title, b.Name+" · ") || !strings.HasSuffix(title, " UTC") {
+	var occurred time.Time
+	if e = st.DB.QueryRow(`SELECT s.title,e.occurred_at FROM manager_sessions s JOIN manager_trigger_events e ON e.task_id=s.task_id WHERE s.id=$1 AND e.event_id='first'`, first.SessionID).Scan(&title, &occurred); e != nil {
 		t.Fatal(title, e)
+	}
+	wantTitle := b.Name + " · " + occurred.In(time.FixedZone("Shanghai", 8*60*60)).Format("2006-01-02 15:04:05")
+	if title != wantTitle {
+		t.Fatalf("title=%q want %q", title, wantTitle)
 	}
 	var user *string
 	var text, kind, mode string

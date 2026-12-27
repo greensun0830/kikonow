@@ -89,6 +89,11 @@ func (s *Store) acceptTriggerTx(ctx context.Context, tx *sql.Tx, b service.Trigg
 	eid := service.NewID()
 	notice := snapshotTriggerEventNotice(b, q)
 	notice.TriggerName = noticeField(b.Name, 100)
+	// Snapshot the platform presentation timezone at admission; retries and
+	// handoffs must describe the same accepted event, even after settings change.
+	if err = tx.QueryRowContext(ctx, "SELECT "+noticeTimezoneSQL).Scan(&notice.DisplayTimezone); err != nil {
+		return out, err
+	}
 	payload, err := json.Marshal(struct {
 		service.TriggerCommand
 		Notice triggerEventNotice `json:"notification_context"`
@@ -101,7 +106,7 @@ func (s *Store) acceptTriggerTx(ctx context.Context, tx *sql.Tx, b service.Trigg
 	}
 	ctx = platform.WithTriggerExecution(ctx, platform.TriggerExecution{TriggerID: b.ID, Version: b.Version, EventID: eid})
 	if q.Command.Action == "create_task" {
-		out, err = s.createTriggerTask(ctx, tx, b, q, eid)
+		out, err = s.createTriggerTask(ctx, tx, b, q, eid, notice.DisplayTimezone)
 	} else {
 		out, err = s.updateTriggerTask(ctx, tx, b, q, eid)
 	}
@@ -117,7 +122,7 @@ func (s *Store) acceptTriggerTx(ctx context.Context, tx *sql.Tx, b service.Trigg
 	_, err = tx.ExecContext(ctx, `UPDATE manager_trigger_events SET status='accepted',task_id=NULLIF($2,'')::uuid,session_id=NULLIF($3,'')::uuid,input_id=NULLIF($4,'')::uuid,receipt=$5 WHERE id=$1`, eid, out.TaskID, out.SessionID, out.InputID, raw)
 	return out, err
 }
-func (s *Store) createTriggerTask(ctx context.Context, tx *sql.Tx, b service.Trigger, q service.TriggerAcceptance, eid string) (service.TriggerReceipt, error) {
+func (s *Store) createTriggerTask(ctx context.Context, tx *sql.Tx, b service.Trigger, q service.TriggerAcceptance, eid, zone string) (service.TriggerReceipt, error) {
 	out := service.TriggerReceipt{TaskSpaceID: service.NewID(), TaskID: service.NewID(), SessionID: service.NewID()}
 	// The key only selects a workspace-local space. It does not grant its human owner access to trigger tasks.
 	_, err := tx.ExecContext(ctx, `INSERT INTO manager_task_spaces(id,workspace_id,business_key,created_by) VALUES($1,$2,$3,$4) ON CONFLICT(workspace_id,business_key) DO NOTHING`, out.TaskSpaceID, b.WorkspaceID, q.Command.BusinessKey, b.CreatedBy)
@@ -144,7 +149,7 @@ func (s *Store) createTriggerTask(ctx context.Context, tx *sql.Tx, b service.Tri
 	if err != nil {
 		return out, err
 	}
-	title := b.Name + " · " + q.OccurredAt.UTC().Format("2006-01-02 15:04:05 UTC")
+	title := withNoticeTime(b.Name, q.OccurredAt, zone)
 	if _, err = tx.ExecContext(ctx, `INSERT INTO manager_tasks(id,workspace_id,task_space_id,agent_id,trigger_id,trigger_version,card_title,card_goal) VALUES($1,$2,$3,$4,$5,$6,$7,$8)`, out.TaskID, b.WorkspaceID, out.TaskSpaceID, b.AgentID, b.ID, b.Version, title, q.Command.Description); err != nil {
 		return out, err
 	}

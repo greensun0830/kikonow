@@ -17,7 +17,7 @@ func TestScheduledReminderNoModelAndDurableOccurrence(t *testing.T) {
 
 	raw := json.RawMessage(`{"action":"send_message","cron":"* * * * *","timezone":"Asia/Shanghai","description":"固定提醒"}`)
 	targets := json.RawMessage(`[{"conversation_id":"` + conv + `"}]`)
-	b, err := store.SaveTrigger(ctx, w, actor, agent, "", manager.TriggerWrite{Kind: "schedule", Enabled: true, Config: raw, AllowedActions: []string{"send_message"}, NotificationTargets: targets})
+	b, err := store.SaveTrigger(ctx, w, actor, agent, "", manager.TriggerWrite{Name: "出发提醒", Kind: "schedule", Enabled: true, Config: raw, AllowedActions: []string{"send_message"}, NotificationTargets: targets})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -37,7 +37,7 @@ func TestScheduledReminderNoModelAndDurableOccurrence(t *testing.T) {
 		t.Fatal(events, notices, tasks, err)
 	}
 	var status, text, format string
-	if err = db.QueryRow(`SELECT status,text,content_format FROM manager_trigger_notifications WHERE trigger_id=$1`, b.ID).Scan(&status, &text, &format); err != nil || status != "pending" || text != "[系统消息]固定提醒" || format != "text" {
+	if err = db.QueryRow(`SELECT status,text,content_format FROM manager_trigger_notifications WHERE trigger_id=$1`, b.ID).Scan(&status, &text, &format); err != nil || status != "pending" || text != "[系统消息] 定时任务 · 出发提醒 · "+due.In(time.FixedZone("Shanghai", 8*60*60)).Format("2006-01-02 15:04:05")+"\n固定提醒" || format != "text" {
 		t.Fatal(status, text, format, err)
 	}
 	if err = store.MaterializeTriggerNotifications(ctx); err != nil {

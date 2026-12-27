@@ -143,6 +143,17 @@ func testChatScheduleOccurrenceReport(t *testing.T, outcome string) {
 		t.Fatal(managed, err)
 	}
 	reviewExec(t, db, `UPDATE manager_chat_schedules SET title='New title' WHERE id=$1`, plan.ID)
+	displayZone := "Asia/Shanghai"
+	if outcome == "interrupted" {
+		// The display setting may change while a task runs; it must change
+		// only the rendered notice, not the accepted occurrence.
+		displayZone = "America/New_York"
+		reviewExec(t, db, `UPDATE platform_timezone_settings SET timezone=$1 WHERE singleton`, displayZone)
+	}
+	displayLoc, err := time.LoadLocation(displayZone)
+	if err != nil {
+		t.Fatal(err)
+	}
 	report, err := d.Store.(*repo.Store).ReportTaskResult(ctx, manager.TaskResult{TurnID: turn})
 	if err != nil || report.TargetInputID == nil {
 		t.Fatal(report, err)
@@ -154,7 +165,7 @@ func testChatScheduleOccurrenceReport(t *testing.T, outcome string) {
 	if err = db.QueryRow(`SELECT session_id,text FROM manager_inputs WHERE id=$1`, *report.TargetInputID).Scan(&source, &body); err != nil || source != scope.Identity.SessionID || !strings.Contains(body, want) {
 		t.Fatal(source, body, err)
 	}
-	if !strings.Contains(body, `"scheduled_task":{"name":"Hydration check","scheduled_for":"`+due.Format("2006-01-02 15:04:05 UTC")+`"}`) {
+	if !strings.Contains(body, `"scheduled_task":{"name":"Hydration check","scheduled_for":"`+due.In(displayLoc).Format("2006-01-02 15:04:05")+`"}`) {
 		t.Fatal("missing occurrence snapshot", body)
 	}
 	if got := logs.String(); !strings.Contains(got, `"due_to_receipt_ms":`) ||

@@ -17,6 +17,21 @@ import (
 	manager "github.com/unrealm-ai/kikonow/backend/internal/manager/service"
 )
 
+func expectedTriggerNotice(t *testing.T, prompt, body string) string {
+	t.Helper()
+	var report struct {
+		Trigger struct {
+			Event       string
+			DisplayTime string `json:"display_time"`
+		} `json:"trigger"`
+	}
+	channelTestRequire(t, json.Unmarshal([]byte(prompt[strings.LastIndexByte(prompt, '\n')+1:]), &report))
+	if report.Trigger.DisplayTime == "" || !strings.Contains(report.Trigger.Event, report.Trigger.DisplayTime) {
+		t.Fatal("missing event time in admitted report", prompt)
+	}
+	return "[系统消息] " + report.Trigger.Event + "\n" + strings.TrimPrefix(body, "[系统消息]")
+}
+
 func TestTriggerNotificationUsesAcceptedSource(t *testing.T) {
 	db, store, w, actor, agent, conv, _ := triggerNoticeFixture(t)
 	store.TriggerSecret = []byte(strings.Repeat("x", 32))
@@ -46,7 +61,7 @@ func TestTriggerNotificationUsesAcceptedSource(t *testing.T) {
 		var count int
 		channelTestRequire(t, db.QueryRow(`SELECT count(*) FROM manager_trigger_notifications n
  JOIN manager_web_group_messages m ON m.id=n.web_message_id AND m.text=n.text
- WHERE n.source_input_id=$1 AND n.result_status=$2 AND n.status='sent' AND m.author_kind='assistant' AND m.text='群回告'`, receipt.InputID, status).Scan(&count))
+ WHERE n.source_input_id=$1 AND n.result_status=$2 AND n.status='sent' AND m.author_kind='assistant' AND m.text=$3`, receipt.InputID, status, expectedTriggerNotice(t, body, "群回告")).Scan(&count))
 		if count != 1 {
 			t.Fatalf("expected one delivered notice, found %d", count)
 		}
@@ -70,9 +85,10 @@ func TestTriggerNotificationUsesAcceptedSource(t *testing.T) {
 		body := []byte(fmt.Sprintf(`{"action":"opened","repository":{"id":123,"full_name":"acme/project"},"issue":{"id":%d,"number":%d,"title":"Verify @all [links](https://example.test/)","body":"RAW_ISSUE_BODY"}}`, 500+i, number))
 		mac := hmac.New(sha256.New, []byte(secret))
 		_, _ = mac.Write(body)
-		receipt, _, err := store.ReceiveTriggerGithub(ctx, github.ID, "sha256="+hex.EncodeToString(mac.Sum(nil)), "issues", manager.NewID(), body, time.Now())
+		at := time.Now().UTC().Truncate(time.Second)
+		receipt, _, err := store.ReceiveTriggerGithub(ctx, github.ID, "sha256="+hex.EncodeToString(mac.Sum(nil)), "issues", manager.NewID(), body, at)
 		channelTestRequire(t, err)
-		check(receipt, status, fmt.Sprintf("GitHub Issue #%d", number), "acme/project", "Verify", fmt.Sprintf("https://github.com/acme/project/issues/%d", number))
+		check(receipt, status, fmt.Sprintf("GitHub Issue #%d", number), "acme/project", "Verify", fmt.Sprintf("https://github.com/acme/project/issues/%d", number), at.In(time.FixedZone("Shanghai", 8*60*60)).Format("2006-01-02 15:04:05"))
 	}
 
 	native := save("GitHub events", "webhook", `{"adapter":"event","source":"github","prompt":"Check the event."}`)
@@ -94,11 +110,15 @@ func TestTriggerNotificationUsesAcceptedSource(t *testing.T) {
 		Body: []byte(`{"eventName":"invoice.updated","action":"close","businessKey":"invoice-41","entityId":41,"body":"RAW_PAYLOAD","password":"RAW_PAYLOAD"}`)}
 	request.Header.Set("Content-Type", "application/json")
 	request.Header.Set("Authorization", "Bearer "+credential.Secret)
-	received, _, err := store.ReceiveNativeEvent(ctx, hook.ID, request, time.Now())
+	hookAt := time.Now().UTC().Truncate(time.Second)
+	received, _, err := store.ReceiveNativeEvent(ctx, hook.ID, request, hookAt)
 	channelTestRequire(t, err)
 	var eventID string
 	channelTestRequire(t, db.QueryRow(`SELECT event_id FROM manager_trigger_events WHERE id=$1`, received.EventID).Scan(&eventID))
-	check(received, "completed", "invoice.updated", eventID, "action close", "businessKey invoice-41", "entityId 41")
+	// Display timezone is part of the accepted event snapshot, not a mutable setting read on delivery.
+	reviewExec(t, db, `UPDATE platform_timezone_settings SET timezone='America/New_York' WHERE singleton`)
+	check(received, "completed", "invoice.updated", eventID, "action close", "businessKey invoice-41", "entityId 41", hookAt.In(time.FixedZone("Shanghai", 8*60*60)).Format("2006-01-02 15:04:05"))
+	reviewExec(t, db, `UPDATE platform_timezone_settings SET timezone='Asia/Shanghai' WHERE singleton`)
 
 	generic, err := store.SaveTrigger(ctx, w, actor, agent, "", manager.TriggerWrite{
 		Name: "Generic commands", Kind: "webhook", Config: json.RawMessage(`{"adapter":"generic"}`), Enabled: true,
@@ -128,7 +148,7 @@ func TestTriggerNotificationUsesAcceptedSource(t *testing.T) {
 			t.Fatalf("schedule accepted without a receipt: %+v", tick)
 		}
 		reviewExec(t, db, `UPDATE manager_triggers SET name='Changed schedule' WHERE id=$1`, schedule.ID)
-		check(*tick.Receipt, status, "Original schedule", due.Format("2006-01-02 15:04:05 UTC"))
+		check(*tick.Receipt, status, "Original schedule", due.In(time.FixedZone("Shanghai", 8*60*60)).Format("2006-01-02 15:04:05"))
 		due = due.Add(-time.Minute)
 	}
 }
@@ -272,13 +292,13 @@ func TestTriggerNotificationWebStableAndIdempotent(t *testing.T) {
 	if count != 0 {
 		t.Fatal("sent before model reply")
 	}
-	finishGroupReport(t, store, input, conv, "这是群主对话的回告")
+	prompt := finishGroupReport(t, store, input, conv, "这是群主对话的回告")
 	channelTestRequire(t, store.MaterializeTriggerNotifications(ctx))
 	var status, content, contextState string
 	if e := db.QueryRow(`SELECT status,text,context_status FROM manager_trigger_notifications WHERE source_input_id=$1`, input).Scan(&status, &content, &contextState); e != nil {
 		t.Fatal(e)
 	}
-	if status != "sent" || contextState != "admitted" || content != "这是群主对话的回告" || strings.Contains(content, "private thought") || strings.Contains(content, "token=secret") || strings.Contains(content, "/Users/") {
+	if status != "sent" || contextState != "admitted" || content != expectedTriggerNotice(t, prompt, "这是群主对话的回告") || strings.Contains(content, "private thought") || strings.Contains(content, "token=secret") || strings.Contains(content, "/Users/") {
 		t.Fatal(status, contextState, content)
 	}
 	if e := db.QueryRow(`SELECT count(*)FROM manager_web_group_messages`).Scan(&count); e != nil || count != 1 {
@@ -391,8 +411,8 @@ func TestChatTriggerTaskResultScope(t *testing.T) {
  WHERE n.source_input_id=$1 AND n.conversation_id=$2`, source, conversation).Scan(&notice, &taskSession); err != nil {
 		t.Fatal(err)
 	}
-	finishGroupReport(t, store, source, conversation, "甲群回告")
-	finishGroupReport(t, store, source, secondConversation, "乙群回告")
+	firstPrompt := finishGroupReport(t, store, source, conversation, "甲群回告")
+	secondPrompt := finishGroupReport(t, store, source, secondConversation, "乙群回告")
 	var secondNotice string
 	if err := db.QueryRow(`SELECT id FROM manager_trigger_notifications WHERE source_input_id=$1 AND conversation_id=$2`, source, secondConversation).Scan(&secondNotice); err != nil {
 		t.Fatal(err)
@@ -449,7 +469,7 @@ func TestChatTriggerTaskResultScope(t *testing.T) {
 		return manager.WorkScope{Identity: id, InputID: id.InputID}
 	}
 	query := manager.WorkArguments{TaskID: task}
-	for id, expected := range map[manager.DelegationIdentity]string{token: "甲群回告", secondToken: "乙群回告"} {
+	for id, expected := range map[manager.DelegationIdentity]string{token: expectedTriggerNotice(t, firstPrompt, "甲群回告"), secondToken: expectedTriggerNotice(t, secondPrompt, "乙群回告")} {
 		raw, e := store.WorkTool(ctx, work(id), "get_card", query)
 		if e != nil {
 			t.Fatal(e)
@@ -463,7 +483,9 @@ func TestChatTriggerTaskResultScope(t *testing.T) {
 		channelTestRequire(t, e)
 		data, e := json.Marshal(list)
 		channelTestRequire(t, e)
-		if !strings.Contains(string(data), expected) || strings.Contains(string(data), "private") || strings.Contains(string(data), "fixed reminder") {
+		encodedExpected, e := json.Marshal(expected)
+		channelTestRequire(t, e)
+		if !strings.Contains(string(data), string(encodedExpected)) || strings.Contains(string(data), "private") || strings.Contains(string(data), "fixed reminder") {
 			t.Fatal(string(data))
 		}
 		if _, e = store.WorkTool(ctx, work(id), "stop_card", query); e == nil {

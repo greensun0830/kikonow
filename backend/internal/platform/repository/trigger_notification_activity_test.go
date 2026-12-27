@@ -75,7 +75,7 @@ func TestTriggerNotificationEndedTurnWithUnknownActivity(t *testing.T) {
 	var count int
 	var delivered string
 	channelTestRequire(t, db.QueryRow("SELECT count(*),COALESCE(max(text),'') FROM manager_web_group_messages").Scan(&count, &delivered))
-	if count != 1 || delivered != body {
+	if count != 1 || delivered != expectedTriggerNotice(t, prompt, body) {
 		t.Fatalf("unexpected delivery count=%d body=%q", count, delivered)
 	}
 }

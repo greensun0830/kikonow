@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"slices"
-	"strings"
 
 	"github.com/unrealm-ai/kikonow/backend/internal/manager/service"
 )
@@ -54,10 +53,11 @@ func (s *Store) acceptScheduledReminderTx(ctx context.Context, tx *sql.Tx, b ser
 	if err != nil {
 		return out, err
 	}
-	text := q.Command.Description
-	if !strings.HasPrefix(text, "[系统消息]") {
-		text = "[系统消息]" + text
+	var zone string
+	if err = tx.QueryRowContext(ctx, "SELECT "+noticeTimezoneSQL).Scan(&zone); err != nil {
+		return out, err
 	}
+	text := prependResultNotice(scheduleResultNotice(b.Name, b.ID, q.OccurredAt, zone), q.Command.Description)
 	for _, target := range targets {
 		snapshot, err := snapshotNoticeTarget(ctx, tx, target.ConversationID, b.CreatedBy, b.WorkspaceID, b.AgentID)
 		if err != nil {
