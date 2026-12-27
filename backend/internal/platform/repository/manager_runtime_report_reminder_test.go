@@ -224,10 +224,12 @@ func (c *reportReminderCalls) assertProviderRequests(t *testing.T, persisted, qu
 	if strings.Contains(ordinarySystem, "kiko todo") {
 		t.Error("retired todo CLI in chat prompt")
 	}
-	for _, token := range []string{"kiko schedule"} {
-		if !strings.Contains(ordinarySystem, token) {
-			t.Errorf("ordinary chat prompt is missing managed CLI hint %q", token)
-		}
+	// The stable prompt must not disclose turn-scoped CLI permissions. The
+	// current-turn projection carries the authorized schedule command instead.
+	if strings.Contains(ordinarySystem, "kiko schedule") ||
+		!strings.Contains(ordinaryReminder, "kiko schedule") ||
+		!strings.Contains(quotedReminder, "kiko schedule") {
+		t.Error("managed schedule CLI hint must be projected on each authorized user turn, not the stable prompt")
 	}
 	for name, instructions := range map[string][]string{
 		"mcp__human_confirmation__task_card_confirmation_answer": {"不填 H- 短码或任务卡 ID", "不只换版本再提交旧答复"},
