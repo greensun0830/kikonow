@@ -1,6 +1,7 @@
 package repository
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 )
@@ -63,12 +64,48 @@ func TestTriggerNotificationEndedTurnWithUnknownActivity(t *testing.T) {
 	}
 	channelTestRequire(t, store.MaterializeTriggerNotifications(ctx))
 	setSession("background_process_count=0,block_reason=NULL")
-	finishGroupReport(t, store, input, conv, body)
+	prompt := finishGroupReport(t, store, input, conv, body)
+	var report map[string]any
+	channelTestRequire(t, json.Unmarshal([]byte(prompt[strings.LastIndexByte(prompt, '\n')+1:]), &report))
+	if report["background_activity_unknown"] != true || report["background_process_count"] != nil || report["has_unknown_tool_results"] != false {
+		t.Fatalf("missing structured activity evidence: %v", report)
+	}
 	channelTestRequire(t, store.MaterializeTriggerNotifications(ctx))
 	var count int
 	var delivered string
 	channelTestRequire(t, db.QueryRow("SELECT count(*),COALESCE(max(text),'') FROM manager_web_group_messages").Scan(&count, &delivered))
 	if count != 1 || delivered != body {
 		t.Fatalf("unexpected delivery count=%d body=%q", count, delivered)
+	}
+}
+
+func TestTriggerReportCardEditionState(t *testing.T) {
+	for _, tc := range []struct {
+		state, outcome string
+		superseded     bool
+	}{
+		{"working", "card_working", false}, {"review", "card_review", false}, {"awaiting_files", "card_awaiting_files", false},
+		{"stopped", "card_stopped", false}, {"delivered", "completed", false}, {"delivered", "card_superseded", true},
+	} {
+		t.Run(tc.outcome, func(t *testing.T) {
+			db, store, _, _, _, conv, input := triggerNoticeFixture(t)
+			endNoticeExecution(t, db, input)
+			var task string
+			channelTestRequire(t, db.QueryRow("SELECT s.task_id FROM manager_sessions s JOIN manager_inputs i ON i.session_id=s.id WHERE i.id=$1", input).Scan(&task))
+			reviewExec(t, db, "UPDATE manager_tasks SET card_title='fixture',card_goal='goal',card_edition=1 WHERE id=$1", task)
+			reviewExec(t, db, "INSERT INTO manager_task_card_editions(task_id,edition,requirements,state,result) VALUES($1,1,'goal',$2,'committed result token=secret /Users/a/private')", task, tc.state)
+			reviewExec(t, db, "INSERT INTO manager_task_card_inputs(input_id,task_id,edition) VALUES($1,$2,1)", input, task)
+			if tc.superseded {
+				reviewExec(t, db, "INSERT INTO manager_task_card_editions(task_id,edition,requirements) VALUES($1,2,'new goal')", task)
+				reviewExec(t, db, "UPDATE manager_tasks SET card_edition=2 WHERE id=$1", task)
+			}
+			channelTestRequire(t, store.MaterializeTriggerNotifications(t.Context()))
+			prompt := finishGroupReport(t, store, input, conv, "verified report")
+			var r map[string]any
+			channelTestRequire(t, json.Unmarshal([]byte(prompt[strings.LastIndexByte(prompt, '\n')+1:]), &r))
+			if r["outcome"] != tc.outcome || r["card_state"] != tc.state || strings.Contains(prompt, "token=secret") || strings.Contains(prompt, "/Users/") || strings.Contains(prompt, "committed result") != (tc.outcome == "completed") {
+				t.Fatalf("wrong card report: %s", prompt)
+			}
+		})
 	}
 }

@@ -33,17 +33,18 @@ type message struct {
 }
 
 type Client struct {
-	conn      *websocket.Conn
-	write     sync.Mutex
-	mu        sync.Mutex
-	next      int
-	pending   map[string]chan message
-	events    chan message
-	done      chan struct{}
-	closeOnce sync.Once
-	thread    string
-	effort    string
-	turn      string
+	conn        *websocket.Conn
+	write       sync.Mutex
+	mu          sync.Mutex
+	next        int
+	pending     map[string]chan message
+	events      chan message
+	done        chan struct{}
+	closeOnce   sync.Once
+	thread      string
+	effort      string
+	turnContext string
+	turn        string
 }
 
 var ErrTaskCardMCPUnavailable = errors.New("required task-card tools are unavailable")
@@ -61,13 +62,14 @@ type MCPServer struct {
 }
 
 type Provider struct {
-	Protocol          string
-	BaseURL           string
-	APIKey            string
-	Effort            string
-	Ephemeral         bool
-	AllowPlanUpdates  bool   // Native execution checklist; not a KIKO task card.
-	TrustedCompletion string // Fixed Engine scene guidance, never a receipt, answer, or model-provided marker.
+	Protocol         string
+	BaseURL          string
+	APIKey           string
+	Effort           string
+	ContextWindow    int
+	Ephemeral        bool
+	AllowPlanUpdates bool   // Native execution checklist; not a KIKO task card.
+	TurnContext      string // Engine-rendered metadata delivered with turn/start.
 }
 
 // EndpointForProtocol never falls back between login and API deployments.
@@ -239,17 +241,6 @@ func (e Endpoint) Start(ctx context.Context, model, cwd, instructions, native st
 	if err := c.awaitMCPServerCatalogue(ready, servers); err != nil {
 		return nil, err
 	}
-	// A warm thread/resume can retain the previous developer instructions.
-	// Only append fixed Engine instructions scoped to the upcoming input.
-	// Never inject a receipt, a user-supplied answer, or a new grant.
-	if provider.TrustedCompletion != "" {
-		scene := map[string]any{"type": "message", "role": "developer", "content": []map[string]string{
-			{"type": "input_text", "text": provider.TrustedCompletion},
-		}}
-		if err := c.call(ready, "thread/inject_items", map[string]any{"threadId": c.thread, "items": []any{scene}}, nil); err != nil {
-			return nil, err
-		}
-	}
 	good = true
 	return c, nil
 }
@@ -283,14 +274,10 @@ func (e Endpoint) dialAndInitialize(ready context.Context, provider Provider) (*
 		return nil, errors.New("codex lab App Server connection failed")
 	}
 	conn.SetReadLimit(4 << 20)
-	effort := provider.Effort
-	if effort == "" && provider.Protocol == "openai_responses" {
-		effort = "low" // Preserve the existing Responses API default.
-	}
-	c := &Client{conn: conn, effort: effort, pending: map[string]chan message{}, events: make(chan message, 512), done: make(chan struct{})}
+	c := &Client{conn: conn, effort: provider.Effort, turnContext: provider.TurnContext, pending: map[string]chan message{}, events: make(chan message, 512), done: make(chan struct{})}
 	go c.read()
 	init := map[string]any{"clientInfo": map[string]string{"name": "kiko-codex-engine-lab", "version": "0.1"}}
-	if provider.TrustedCompletion != "" {
+	if provider.TurnContext != "" {
 		init["capabilities"] = map[string]bool{"experimentalApi": true, "requestAttestation": false}
 	}
 	if err := c.call(ready, "initialize", init, nil); err != nil {
@@ -332,6 +319,9 @@ func buildCodexThreadOptions(model, cwd, instructions, native string, mcp map[st
 			"name": "KIKO Responses", "base_url": provider.BaseURL, "wire_api": "responses",
 			"requires_openai_auth": false, "http_headers": map[string]string{"Authorization": "Bearer " + provider.APIKey},
 		}}
+		if provider.ContextWindow > 0 {
+			opts["config"].(map[string]any)["model_context_window"] = provider.ContextWindow
+		}
 	} else if provider.Protocol != "codex_local" {
 		return "", nil, errors.New("unsupported Codex model protocol")
 	}
@@ -583,6 +573,13 @@ func (c *Client) RunTurn(ctx context.Context, text string, accepted func(), upda
 		return "", ctx.Err()
 	}
 	params := map[string]any{"threadId": c.thread, "input": textInput(text)}
+	if c.turnContext != "" {
+		// App Server records context with the delivered input. A separate
+		// thread append would survive even if this turn never starts.
+		params["additionalContext"] = map[string]map[string]string{
+			"kiko_turn": {"kind": "untrusted", "value": c.turnContext},
+		}
+	}
 	if c.effort != "" {
 		params["effort"] = c.effort
 	}

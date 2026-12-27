@@ -89,6 +89,11 @@ func (s *Store) admitTriggerReport(ctx context.Context, tx *sql.Tx, id string, t
 	if err = loadTriggerReport(ctx, tx, id, &src, &result); err != nil {
 		return err
 	}
+	if err = loadReportCard(ctx, tx, &src); err != nil {
+		return err
+	}
+	// Only the bounded, redacted result is exposed to the admitted group.
+	src.cardResult = redactNoticeText(src.cardResult)
 	out := service.TaskReport{ID: service.NewID()}
 	_, err = tx.ExecContext(ctx, `INSERT INTO manager_task_reports(id,workspace_id,source_input_id,source_turn_id,target_session_id,status)
  VALUES($1,$2,$3,$4,$5,'received')`, out.ID, src.workspace, src.input, nullID(result.TurnID), chat)

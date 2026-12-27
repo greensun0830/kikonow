@@ -43,24 +43,38 @@ func reminderText(content any) string {
 	return out.String()
 }
 
-func runtimeHasCurrentChatClock(system string) bool {
-	_, tail, ok := strings.Cut(system, "本轮平台时间：")
+func splitProjectedReminder(req runtimeRequest) (runtimeRequest, string) {
+	if len(req.Messages) > 1 {
+		last := req.Messages[len(req.Messages)-1]
+		text := reminderText(last.Content)
+		if last.Role == "user" && strings.HasPrefix(text, "<system-reminder>\n") && strings.HasSuffix(text, "\n</system-reminder>") {
+			req.Messages = req.Messages[:len(req.Messages)-1]
+			return req, text
+		}
+	}
+	return req, ""
+}
+
+func runtimeHasCurrentChatClock(text string) bool {
+	_, tail, ok := strings.Cut(text, "本轮平台时间：")
 	stamp, _, complete := strings.Cut(tail, "（")
 	_, err := time.Parse("2006-01-02T15:04Z07:00", stamp)
-	return ok && complete && err == nil && strings.HasSuffix(stamp, "+08:00") && strings.Count(system, "本轮平台时间：") == 1
+	return ok && complete && err == nil && strings.HasSuffix(stamp, "+08:00") && strings.Count(text, "本轮平台时间：") == 1
 }
 
 func (c *reportReminderCalls) capture(req runtimeRequest) {
-	if len(req.Messages) == 0 {
+	transcript, _ := splitProjectedReminder(req)
+	if len(transcript.Messages) == 0 {
 		return
 	}
-	last := req.Messages[len(req.Messages)-1]
+	last := transcript.Messages[len(transcript.Messages)-1]
 	if last.Role != "user" {
 		return
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	switch content := reminderText(last.Content); {
+	content := reminderText(last.Content)
+	switch {
 	case content == "remember amber":
 		c.ordinary = append(c.ordinary, req)
 	case strings.HasPrefix(content, quoteReportPrefix):
@@ -170,25 +184,21 @@ func (c *reportReminderCalls) assertProviderRequests(t *testing.T, persisted, qu
 	if !c.calledSchedule {
 		t.Fatal("did not observe the first request using the directly exposed schedule schema")
 	}
-	report, quoted := c.report[0], c.quoted[0]
-	ordinarySystem, reportSystem, quotedSystem := runtimeSystemPrompt(c.ordinary[0]), runtimeSystemPrompt(report), runtimeSystemPrompt(quoted)
+	ordinary, ordinaryReminder := splitProjectedReminder(c.ordinary[0])
+	report, reportReminder := splitProjectedReminder(c.report[0])
+	quoted, quotedReminder := splitProjectedReminder(c.quoted[0])
+	ordinarySystem, reportSystem, quotedSystem := runtimeSystemPrompt(ordinary), runtimeSystemPrompt(report), runtimeSystemPrompt(quoted)
 	for _, system := range []string{ordinarySystem, reportSystem, quotedSystem} {
 		if !strings.Contains(system, manager.PlatformChatInstruction) ||
 			strings.Count(system, "## 任务记录与回执") != 1 ||
 			strings.Contains(system, "## 人工确认") || strings.Contains(system, "## 主动任务回报") ||
-			strings.Contains(system, "原通知群用户追问") || strings.Contains(system, "本轮获准能力包") {
-			t.Fatal("the stable platform instructions were missing or a scene overlay leaked in")
+			strings.Contains(system, "原通知群用户追问") || strings.Contains(system, "本轮获准能力包") ||
+			strings.Contains(system, "<system-reminder>") || strings.Contains(system, "本轮平台时间：") {
+			t.Fatal("the stable platform instructions were missing, leaked a scene overlay, or mutated with per-turn reminders")
 		}
 	}
-	for _, system := range []string{ordinarySystem, quotedSystem} {
-		if strings.Count(system, "<system-reminder>") != 1 ||
-			!strings.Contains(system, "<system-reminder>\n本轮平台时间：") ||
-			!strings.Contains(system, "</system-reminder>") {
-			t.Fatal("expected exactly one system reminder with the current clock")
-		}
-	}
-	if strings.Contains(reportSystem, "<system-reminder>") {
-		t.Fatal("pure report with no clock or exception must omit the reminder")
+	if ordinarySystem != reportSystem || reportSystem != quotedSystem {
+		t.Fatal("system prompt must remain byte-identical across ordinary, report, and follow-up turns for prompt caching")
 	}
 	definitions := reportToolCatalog(c.ordinary[0])
 	if !maps.Equal(definitions, reportToolCatalog(quoted)) {
@@ -229,17 +239,16 @@ func (c *reportReminderCalls) assertProviderRequests(t *testing.T, persisted, qu
 		}
 	}
 	reportUser := reminderText(report.Messages[len(report.Messages)-1].Content)
-	if reportUser != persisted || strings.Contains(reportUser, "<system-reminder>") || strings.Count(reportUser, "[系统消息]") != 1 {
-		t.Fatalf("provider received a changed or double-labelled report: %q", reportUser)
+	if reportReminder != "" || reportUser != persisted || strings.Contains(reportUser, "<system-reminder>") || strings.Count(reportUser, "[系统消息]") != 1 {
+		t.Fatalf("provider received a changed, reminded, or double-labelled report: reminder=%q body=%q", reportReminder, reportUser)
 	}
-	ordinary := c.ordinary[0]
 	ordinaryUser := reminderText(ordinary.Messages[len(ordinary.Messages)-1].Content)
-	if ordinaryUser != "remember amber" || !runtimeHasCurrentChatClock(ordinarySystem) {
-		t.Fatalf("ordinary chat must preserve the body and project the clock: %q", ordinaryUser)
+	if ordinaryUser != "remember amber" || strings.Count(ordinaryReminder, "<system-reminder>") != 1 || !runtimeHasCurrentChatClock(ordinaryReminder) {
+		t.Fatalf("ordinary chat must preserve the body and project the clock on the current user turn: reminder=%q body=%q", ordinaryReminder, ordinaryUser)
 	}
 	wire := reminderText(quoted.Messages[len(quoted.Messages)-1].Content)
-	if wire != quote || !runtimeHasCurrentChatClock(quotedSystem) || strings.Contains(reportSystem, "本轮平台时间：") {
-		t.Fatalf("user quotation must retain its body; only ordinary turns have a projected clock: %q", wire)
+	if wire != quote || strings.Count(quotedReminder, "<system-reminder>") != 1 || !runtimeHasCurrentChatClock(quotedReminder) {
+		t.Fatalf("user quotation must retain its body; only ordinary turns have a projected clock: reminder=%q body=%q", quotedReminder, wire)
 	}
 	// Previous prompts replay intact, but the current clock is not in native history.
 	var historicalReport, earlierUser int
@@ -276,7 +285,8 @@ func (c *reportReminderCalls) deferredProbe(t *testing.T, w http.ResponseWriter,
 			if req.Messages[i].Role != "user" {
 				continue
 			}
-			if reminderText(req.Messages[i].Content) == "启动联调并报告结果" {
+			body := reminderText(req.Messages[i].Content)
+			if body == "启动联调并报告结果" {
 				fixtureHandoff(t, w, req, "处理联调任务", "task-delegated execute a command", nil)
 				return true
 			}

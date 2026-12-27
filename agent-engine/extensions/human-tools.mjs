@@ -576,15 +576,14 @@ export default function humanTools(pi) {
       if (!current || cardGate) ctx.abort();
       else if (!ctx.signal?.aborted) timing.request();
     });
+    // Append a request-only reminder after the transcript. The unchanged
+    // transcript is a common prefix on the next request, including on steer.
     pi.on("context_with_system", ({ messages }) => {
-      const [system, ...rest] = messages;
-      if (!current || system?.role !== "system") return;
+      if (!current || !Array.isArray(messages) || messages[0]?.role !== "system") return;
       const index = (current.relayUnavailable ? 1 : 0) | (current.assistantUnavailable ? 2 : 0);
       const reminder = current.chat_reminder_variants?.[index];
-      if (!reminder) return;
-      const sections = { ...system.sections, kiko_chat_reminder: reminder };
-      const projected = { ...system, sections };
-      return { messages: [projected, ...rest] };
+      if (!reminder || !messages.some(message => message.role === "user")) return;
+      return { messages: [...messages, { role: "user", content: reminder, timestamp: Date.now() }] };
     });
     // Older backends used local confirmation tools rather than native MCP.
     // The existence of these local definitions affects the startup signature.

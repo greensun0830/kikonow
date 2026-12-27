@@ -176,6 +176,9 @@ func loadTriggerReport(ctx context.Context, tx *sql.Tx, notice string, src *repo
 	var due sql.NullTime
 	bg := &triggerReportSource{}
 	err := tx.QueryRowContext(ctx, `SELECT k.id,i.id,COALESCE(n.source_turn_id::text,''),n.result_status,n.text,
+ s.background_process_count,COALESCE(t.has_unknown_tool_results,false),
+ (SELECT count(*) FROM manager_inputs pending WHERE pending.session_id=s.id AND pending.status='queued'),
+ COALESCE(t.error->>'code',i.rejection_reason,i.cancel_reason,''),
  b.kind,COALESCE(e.payload->'notification_context'->>'trigger_name',
  CASE WHEN b.kind='schedule' THEN e.payload->'notification_context'->>'name' END,
  CASE WHEN b.version=n.trigger_version THEN b.name END,''),
@@ -186,12 +189,13 @@ func loadTriggerReport(ctx context.Context, tx *sql.Tx, notice string, src *repo
  JOIN manager_triggers b ON b.id=k.trigger_id AND b.workspace_id=k.workspace_id
  JOIN manager_inputs i ON i.id=n.source_input_id AND i.workspace_id=k.workspace_id
  JOIN manager_sessions s ON s.id=i.session_id AND s.task_id=k.id
+ LEFT JOIN manager_turns t ON t.id=n.source_turn_id AND t.input_id=i.id AND t.session_id=s.id
  LEFT JOIN manager_trigger_events e ON e.id=COALESCE(i.trigger_event_id,(
    SELECT original.trigger_event_id FROM manager_sessions base JOIN manager_inputs original ON original.id=base.initial_input_id
    WHERE base.task_id=k.id AND base.trigger_id=b.id AND NOT base.card_handoff_execution LIMIT 1))
    AND e.task_id=k.id AND e.trigger_id=b.id AND e.workspace_id=k.workspace_id AND e.status='accepted'
  LEFT JOIN manager_webhook_payloads p ON p.event_id=e.id
- WHERE n.id=$1`, notice).Scan(&src.task, &src.input, &result.TurnID, &src.status, &src.text, &bg.Kind, &bg.Name,
+ WHERE n.id=$1`, notice).Scan(&src.task, &src.input, &result.TurnID, &src.status, &src.text, &src.background, &src.unknown, &src.queued, &src.reasonCode, &bg.Kind, &bg.Name,
 		&eventID, &action, &eventName, &title, &legacyRepo, &raw, &due)
 	if err != nil {
 		return err

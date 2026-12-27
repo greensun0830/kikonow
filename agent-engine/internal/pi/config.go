@@ -14,9 +14,11 @@ import (
 )
 
 const (
-	modelContextWindow  = 200_000
-	chatMaxOutputTokens = 32 * 1024
-	taskMaxOutputTokens = 64 * 1024
+	modelContextWindow     = 200_000
+	chatMaxOutputTokens    = 32 * 1024
+	taskMaxOutputTokens    = 64 * 1024
+	piCompactionReserve    = 16_384
+	piCompactionKeepRecent = 20_000
 )
 
 type Model = harness.Model
@@ -31,6 +33,7 @@ type Config struct {
 	Launcher              string
 	Instruction           string
 	Model                 Model
+	ReasoningEffort       string `json:",omitempty"`
 	MCP                   map[string]any
 	Chat                  bool
 	PlanOnly              bool
@@ -48,11 +51,38 @@ type Config struct {
 
 type RelayServer = harness.RelayServer
 
-func (c Config) maxOutputTokens() int {
-	if c.Chat {
-		return chatMaxOutputTokens
+func (c Config) contextWindow() int {
+	if c.Model.ContextWindow > 0 {
+		return c.Model.ContextWindow
 	}
-	return taskMaxOutputTokens
+	return modelContextWindow
+}
+
+func (c Config) maxOutputTokens() int {
+	limit := taskMaxOutputTokens
+	if c.Chat {
+		limit = chatMaxOutputTokens
+	}
+	// Keep at least half of a small window available for the prompt and history.
+	return min(limit, max(1, c.contextWindow()/2))
+}
+
+func (c Config) compactionSettings() map[string]any {
+	window := c.contextWindow()
+	settings := map[string]any{}
+	if c.Chat {
+		settings["enabled"] = !c.PlanOnly
+	}
+	// Keep Pi's native threshold above the chat extension's 80% start
+	// threshold, even when the upstream reports a small window.
+	reserve := min(piCompactionReserve, window/8)
+	if reserve < piCompactionReserve {
+		settings["reserveTokens"] = reserve
+	}
+	if recent := (window - reserve) / 2; recent < piCompactionKeepRecent {
+		settings["keepRecentTokens"] = recent
+	}
+	return settings
 }
 
 func (c Config) systemPromptPath() string {
@@ -74,6 +104,47 @@ func checkChatCompactionAssets(engineRoot, extension string) error {
 	return nil
 }
 
+func wireAPI(protocol string) (string, bool) {
+	api, ok := map[string]string{
+		"chat_completions":   "openai-completions",
+		"openai_responses":   "openai-responses",
+		"anthropic_messages": "anthropic-messages",
+	}[protocol]
+	return api, ok
+}
+
+func (c Config) resolveThinking(api string) (resolvedModelMetadata, string, error) {
+	if c.ReasoningEffort != "" && !ValidThinkingLevel(c.ReasoningEffort) {
+		return resolvedModelMetadata{}, "", errors.New("unsupported Pi thinking level")
+	}
+	meta := resolveModelMetadata(api, c.Model)
+	level := c.ReasoningEffort
+	if meta.UnknownModel {
+		// An explicit selection opts a custom model into reasoning. Its default
+		// request must still work with gateways that reject thinking parameters.
+		meta.Reasoning = level != "" && level != "off"
+	}
+	if !meta.Reasoning {
+		return meta, "off", nil
+	}
+	if level == "" {
+		level = meta.DefaultThinkingLevel
+		if level == "" {
+			level = "off"
+		}
+	}
+	return meta, level, nil
+}
+
+func (c Config) effectiveThinkingLevel() (string, error) {
+	api, ok := wireAPI(c.Model.Protocol)
+	if !ok || c.Model.ID == "" || c.Model.BaseURL == "" {
+		return "", errors.New("unsupported model configuration")
+	}
+	_, level, err := c.resolveThinking(api)
+	return level, err
+}
+
 func (c Config) prepare() ([]string, error) {
 	if c.PlanOnly && !c.validPlanTools() {
 		return nil, errors.New("plan-only Pi configuration can only expose local human confirmation tools")
@@ -81,7 +152,7 @@ func (c Config) prepare() ([]string, error) {
 	if !filepath.IsAbs(c.Directory) || !filepath.IsAbs(c.RuntimeDirectory) {
 		return nil, errors.New("pi state and work directory must be absolute")
 	}
-	api, ok := map[string]string{"chat_completions": "openai-completions", "openai_responses": "openai-responses", "anthropic_messages": "anthropic-messages"}[c.Model.Protocol]
+	api, ok := wireAPI(c.Model.Protocol)
 	if !ok || c.Model.ID == "" || c.Model.BaseURL == "" {
 		return nil, errors.New("unsupported model configuration")
 	}
@@ -101,21 +172,49 @@ func (c Config) prepare() ([]string, error) {
 }
 
 func (c Config) writeAgentFiles(agent, api string, chatCompaction bool) error {
+	meta, thinkingLevel, err := c.resolveThinking(api)
+	if err != nil {
+		return err
+	}
 	for _, dir := range []string{agent, filepath.Join(c.RuntimeDirectory, "home"), filepath.Join(c.RuntimeDirectory, "work")} {
 		if err := os.MkdirAll(dir, 0700); err != nil {
 			return err
 		}
 	}
-	settings := map[string]any{"defaultProvider": "platform", "defaultModel": c.Model.ID, "defaultTools": []string{}, "quietStartup": true, "defaultProjectTrust": "never", "enableSkillCommands": len(c.Skills) > 0, "packages": []string{}, "cacheWarming": "off"}
-	if c.Chat {
-		settings["compaction"] = map[string]any{"enabled": chatCompaction}
-		settings["defaultThinkingLevel"] = "off"
+	settings := map[string]any{
+		"defaultProvider":      "platform",
+		"defaultModel":         c.Model.ID,
+		"defaultThinkingLevel": thinkingLevel,
+		"defaultTools":         []string{},
+		"quietStartup":         true,
+		"defaultProjectTrust":  "never",
+		"enableSkillCommands":  len(c.Skills) > 0,
+		"packages":             []string{},
+		"cacheWarming":         "off",
+	}
+	if compaction := c.compactionSettings(); len(compaction) > 0 {
+		settings["compaction"] = compaction
 	}
 	inputTypes := []string{"text"}
 	if c.Model.Vision {
 		inputTypes = append(inputTypes, "image")
 	}
-	provider := map[string]any{"baseUrl": nativeBaseURL(c.Model), "api": api, "apiKey": "$KIKO_MODEL_KEY", "models": []any{map[string]any{"id": c.Model.ID, "name": c.Model.ID, "reasoning": false, "input": inputTypes, "contextWindow": modelContextWindow, "maxTokens": c.maxOutputTokens(), "cost": map[string]int{"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0}}}}
+	modelDef := map[string]any{
+		"id":            c.Model.ID,
+		"name":          c.Model.ID,
+		"reasoning":     meta.Reasoning,
+		"input":         inputTypes,
+		"contextWindow": c.contextWindow(),
+		"maxTokens":     c.maxOutputTokens(),
+		"cost":          map[string]int{"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0},
+	}
+	if len(meta.ThinkingLevelMap) > 0 {
+		modelDef["thinkingLevelMap"] = meta.ThinkingLevelMap
+	}
+	if len(meta.Compat) > 0 {
+		modelDef["compat"] = meta.Compat
+	}
+	provider := map[string]any{"baseUrl": nativeBaseURL(c.Model), "api": api, "apiKey": "$KIKO_MODEL_KEY", "models": []any{modelDef}}
 	for name, value := range map[string]any{"settings.json": settings, "models.json": map[string]any{"providers": map[string]any{"platform": provider}}, "mcp.json": map[string]any{"mcpServers": c.MCP, "autoEnableCodemode": false}} {
 		data, err := json.MarshalIndent(value, "", "  ")
 		if err != nil {

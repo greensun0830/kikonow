@@ -156,4 +156,4 @@ Backend 管理 Sandbox 登记、管理 Engine 及获准参与的 Session。环�
 - local/S3 资产适配器互读同一逻辑内容。目录重构验收覆盖本机进程重启及同一挂载盘上的容器重建，核对切换后生成的数据。配置错误应报告失败，孤儿清理保留有效引用。
 - Mac/Linux 真实运行、共享项目文件冲突、按 Session 停止、进程退出及文件保留分别验收，不把目录设计当作安全隔离结果。
 
-Task 与 task Session 首版一对一，具体语义按[生命周期设计](conversation-lifecycle.md)。现有 agent_id 仍表示员工，不直接修改已发布员工表/API；Session 和项目按已核验的业务归属解析。业务 key 缺失或冲突的策略，以及记忆的发布接口，按各自业务设计演进。
+同一 Task 同时最多有一个有效执行 Session，跨员工交接可依次产生多个执行 Session，具体语义按[生命周期设计](conversation-lifecycle.md)。现有 agent_id 仍表示员工，不直接修改已发布员工表/API；Session 和项目按已核验的业务归属解析。业务 key 缺失或冲突的策略，以及记忆的发布接口，按各自业务设计演进。

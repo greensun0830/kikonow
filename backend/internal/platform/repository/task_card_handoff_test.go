@@ -50,7 +50,7 @@ func testTaskCardCrossEmployeeHandoff(t *testing.T, source string) {
 	if upgrade {
 		// Current card creation records its audience. Keep the legacy
 		// comment function absent until the fixture reaches migration 140.
-		applyTestMigrations(t, ctx, db, "000175_plugin_authorizations.sql", "000176_task_card_followers.sql")
+		applyTestMigrations(t, ctx, db, "000178_sms_auth.sql", "000179_task_card_followers.sql")
 		reviewExec(t, db, "DROP FUNCTION manager_web_task_card_can_comment(uuid,uuid)")
 		// Install the current tool admission helper in isolation; it refers
 		// only to tables already present in the old schema. 138–140 can still
@@ -300,6 +300,7 @@ func testTaskCardCrossEmployeeHandoff(t *testing.T, source string) {
 			applyTestMigrations(t, ctx, db, "000142_terminal_turn_gate.sql", "000148_process_completion_receipt_queue.sql")
 			reviewExec(t, db, "DROP FUNCTION manager_execution_epoch_matches(uuid,bigint)")
 			applyTestMigrations(t, ctx, db, "000154_chat_admission.sql", "000158_task_execution_admission.sql")
+			applyTestMigrations(t, ctx, db, "000179_task_card_followers.sql", "000182_chat_reply_delivery.sql")
 			// The current reconciler reads the retry timestamp added in 170.
 			// Leave the pending intent and the historical admission rules intact.
 			reviewExec(t, db, "ALTER TABLE manager_task_card_handoffs ADD COLUMN retry_at timestamptz")

@@ -30,6 +30,8 @@ type HarnessConfig struct {
 	CLIGrant                   string                    `json:"cli_grant,omitempty"`
 	FrozenTaskAdmission        bool                      `json:"-"`
 	ReasoningEffort            string                    `json:"reasoning_effort,omitempty"`
+	ModelCatalogBaseURL        string                    `json:"model_catalog_base_url,omitempty"`
+	ModelCatalogID             string                    `json:"model_catalog_id,omitempty"`
 	ScheduleTimezone           string                    `json:"schedule_timezone,omitempty"`
 	PreserveAssistantCatalogue bool                      `json:"preserve_assistant_catalogue,omitempty"`
 	EmployeeManagementEligible bool                      `json:"-"`

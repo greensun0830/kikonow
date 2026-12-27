@@ -44,7 +44,11 @@ configured, `NO_PROXY`/`no_proxy` merges `127.0.0.1`, `localhost`, `::1`, and
 the turn's MCP bridge hosts so local MCP calls bypass outbound proxies.
 
 CC starts a fresh headless process and renews tool routes at each turn;
-subsequent turns resume the recorded native Session. During ordinary MCP tool
+subsequent turns resume the recorded native Session. It runs in `--bare` mode
+with only the Engine's explicit tool configuration and appends the KIKO policy
+to the native prompt via `--append-system-prompt-file`. The current clock and
+verified provenance are part of that invocation's prompt file. The submitted
+user input and its replayed history keep their original text. During ordinary MCP tool
 execution, it can incorporate compatible follow-up input into the current
 turn at the tool-result boundary. During text-only generation, or after that
 window closes, input waits in the normal KIKO queue. The existing input
@@ -61,6 +65,9 @@ CX 目录不变。业务项目文件仍在 Runner，由现有的项目范围决�
 `localhost`、`::1` 与本轮 MCP 桥接主机，确保本地 MCP 不走外部代理。
 
 CC 每轮启动无交互模式并重新挂载本轮的授权工具，后续轮次恢复原生 Session。
+进程以 `--bare` 启动，使用 Engine 明确提供的工具配置。KIKO 指令通过
+`--append-system-prompt-file` 追加到原生提示词。本轮时钟和已核验的触发来源由
+当次启动的提示词文件传入。提交的用户输入及续跑时回放的历史保留原文。
 等普通 MCP 工具结果时，同一授权范围的插话可以随回执进入当前轮；纯文本生成或
 错过工具边界时，走 KIKO 原有队列。以原生活动和后续模型调用确认是否进入当前
 轮，不中断、重跑工具。停止和任务卡确认继续沿用 KIKO 链路。

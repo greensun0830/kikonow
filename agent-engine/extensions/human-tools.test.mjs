@@ -251,15 +251,19 @@ test("chat refresh removes revoked or failed turn grants before the model runs",
     const system = { role: "system", sections: { preamble: "stable" } };
     const user = { role: "user", content: "relative date" };
     const messages = [system, user];
+    const expectReminder = (transcript, content) => {
+      const projected = project({ messages: transcript }).messages;
+      assert.deepEqual(projected.slice(0, -1), transcript);
+      assert.equal(projected.at(-1).role, "user");
+      assert.equal(projected.at(-1).content, content);
+    };
+    const firstReminder = "<system-reminder>\nclock for first\n</system-reminder>";
     await start({}, { abort });
     assert.equal(active.size, 1);
-    assert.deepEqual(project({ messages }).messages, [
-      { role: "system", sections: { preamble: "stable", kiko_chat_reminder: "<system-reminder>\nclock for first\n</system-reminder>" } }, user,
-    ]);
-    assert.deepEqual(system.sections, { preamble: "stable" });
-    // A continuation or steer uses the same clock and does not mutate history.
+    expectReminder(messages, firstReminder);
+    // Steering and tool continuations leave the whole transcript intact.
     const steer = { role: "user", content: "steer" };
-    assert.deepEqual(project({ messages: [...messages, steer] }).messages, [...project({ messages }).messages, steer]);
+    expectReminder([...messages, steer], firstReminder);
     write("failed");
     await assert.rejects(start({}, { signal: AbortSignal.abort(), abort }), /kiko_chat_mcp_unavailable/);
     assert.equal(active.size, 0);
@@ -269,7 +273,12 @@ test("chat refresh removes revoked or failed turn grants before the model runs",
     write("recovered");
     await start({}, { abort });
     provider({}, { abort });
-    assert.equal(project({ messages }).messages[0].sections.kiko_chat_reminder, "<system-reminder>\nclock for recovered\n</system-reminder>");
+    const secondHistory = [
+      ...messages,
+      { role: "assistant", content: [{ type: "text", text: "noted" }] },
+      { role: "user", content: [{ type: "text", text: "next turn" }] },
+    ];
+    expectReminder(secondHistory, "<system-reminder>\nclock for recovered\n</system-reminder>");
     assert.equal(aborted, 2);
     assert.deepEqual(requests, ["Bearer first", "Bearer recovered"]);
     write("missing-plugin", [tool], { plugin_offline: {
@@ -277,8 +286,8 @@ test("chat refresh removes revoked or failed turn grants before the model runs",
     } });
     await start({}, { abort });
     assert.deepEqual([...active.keys()], [name]);
-    assert.equal(project({ messages: [system] }).messages[0].sections.kiko_chat_reminder,
-      "<system-reminder>\nclock for missing-plugin\n\n业务工具本轮连接不可用\n</system-reminder>");
+    assert.equal(project({ messages: [system] }), undefined);
+    expectReminder(messages, "<system-reminder>\nclock for missing-plugin\n\n业务工具本轮连接不可用\n</system-reminder>");
     writeFileSync(path, JSON.stringify({ mode: "chat", input: "revoked" }));
     await start({}, { abort });
     assert.equal(active.size, 0);

@@ -71,9 +71,12 @@ func (w *Worker) planClaudeCode(current repository.Work, turn repository.Turn, c
 			return turnLaunch{}, err
 		}
 	}
-	instruction := codexTurnInstructions(config.SessionConfig, config.TurnContext, servers)
+	instruction := codexTurnInstructions(config.SessionConfig, servers)
 	if skills != "" {
 		instruction += "\n\n" + skills
+	}
+	if reminder := config.TurnContext.Reminder(false, false); reminder != "" {
+		instruction += "\n\n" + reminder
 	}
 	if trusted := trustedSceneInstruction(turn.Input); trusted != "" {
 		instruction += "\n\n" + trusted
@@ -162,7 +165,9 @@ func (w *Worker) startClaudeCode(ctx context.Context, current repository.Work, c
 	client := claudecode.New(claudecode.Config{
 		Command: command, Work: work, Home: home, State: state, Scratch: runtimeDir,
 		Model: cfg.Configuration.ModelID, BaseURL: cfg.Configuration.BaseURL, Key: cfg.APIKey,
-		ID: nativeID, Instruction: instruction, Resume: resume, Ephemeral: ephemeral,
+		ID: nativeID, Instruction: instruction,
+		Effort: cfg.ReasoningEffort, ContextWindow: cfg.Configuration.ContextWindow,
+		Resume: resume, Ephemeral: ephemeral,
 		Servers: mcp, Tools: tools, ToolSteering: window, RevokeTools: gate.CloseAdmission,
 	})
 	return &bridgedClaudeCode{Client: client, cleanup: cleanup, gate: gate, recordDirectory: record}, nil

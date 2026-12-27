@@ -216,7 +216,7 @@ func TestCorrectionPolicyAppearsOnceForEitherHarness(t *testing.T) {
 					if strings.Contains(instructions, plan) {
 						t.Fatal("Codex duplicated the revision policy in reusable instructions")
 					}
-					instructions = codexTurnInstructions(prepared.SessionConfig, prepared.TurnContext, nil) + trustedSceneInstruction(input)
+					instructions = codexTurnInstructions(prepared.SessionConfig, nil) + trustedSceneInstruction(input)
 				}
 				data := renderPromptInput(work, cfg, input)
 				if strings.Count(instructions, plan) != 1 || strings.Contains(instructions, answer) ||
@@ -228,16 +228,19 @@ func TestCorrectionPolicyAppearsOnceForEitherHarness(t *testing.T) {
 	}
 }
 
-func TestCodexUsesCommonInputSourceAndChatReminder(t *testing.T) {
+func TestCodexUsesCommonInputSourceAndKeepsRemindersOutOfSystem(t *testing.T) {
 	const stable = "STABLE_POLICY"
 	source := prompts.Text("session/input-source")
 	runner := prompts.Text("session/runner-tool-boundary")
 	config := harness.SessionConfig{Instruction: stable, Chat: true, ChatPromptManaged: true}
+	got := codexTurnInstructions(config, map[string]codexlab.MCPServer{"builtin": {}})
+	if !strings.Contains(got, runner) || strings.Contains(got, source) || strings.Contains(got, "<system-reminder>") {
+		t.Fatalf("managed main chat has unexpected static prompt additions: %q", got)
+	}
 	turn := harness.TurnContext{ChatClock: "  fixed clock ", ChatTurnInstruction: "  one exception "}
-	got := codexTurnInstructions(config, turn, map[string]codexlab.MCPServer{"builtin": {}})
 	const want = "<system-reminder>\nfixed clock\n\none exception\n</system-reminder>"
-	if strings.Count(got, want) != 1 || !strings.Contains(got, runner) || strings.Contains(got, source) {
-		t.Fatalf("managed main chat has unexpected prompt additions: %q", got)
+	if reminder := turn.Reminder(false, false); reminder != want {
+		t.Fatalf("reminder = %q, want %q", reminder, want)
 	}
 	if got := (harness.TurnContext{ChatClock: "  ", ChatTurnInstruction: "\n"}).Reminder(false, false); got != "" {
 		t.Fatalf("empty reminder was rendered: %q", got)
@@ -246,10 +249,17 @@ func TestCodexUsesCommonInputSourceAndChatReminder(t *testing.T) {
 		t.Fatalf("exception-only reminder was malformed: %q", got)
 	}
 	for _, config := range []harness.SessionConfig{{Instruction: stable}, {Instruction: stable, Chat: true}} {
-		got := codexTurnInstructions(config, harness.TurnContext{}, nil)
+		got := codexTurnInstructions(config, nil)
 		if !strings.Contains(got, source) || strings.Contains(got, runner) || strings.Contains(got, "<system-reminder>") ||
 			!strings.Contains(got, "不使用引擎自带的文件或命令工具") {
 			t.Fatalf("task or legacy main chat lost input source or gave guidance for a missing Runner: %q", got)
 		}
+	}
+}
+
+func TestCodexEmptyTurnContextSupersedesHistory(t *testing.T) {
+	got := codexTurnContext(harness.TurnContext{}, repository.Input{})
+	if !strings.Contains(got, "本轮没有附加的时间、工具状态或来源信息") {
+		t.Fatalf("empty turn must supersede historical context: %q", got)
 	}
 }

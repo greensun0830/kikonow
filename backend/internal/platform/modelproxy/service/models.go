@@ -126,10 +126,11 @@ func (s Models) Test(ctx context.Context, actor, id string, p proxy.ModelPatch) 
 	if !stream || e != nil || usage == nil || usage.Output <= 0 {
 		return map[string]any{"connected": true, "usage_available": false}, nil
 	}
-	return s.testReceipt(ctx, actor, id, m, key)
+	contextWindow := existing.FetchModelContextWindow(ctx, s.Upstream.HTTP, m.Protocol, m.BaseURL, m.UpstreamID, key)
+	return s.testReceipt(ctx, actor, id, m, key, contextWindow)
 }
 
-func (s Models) testReceipt(ctx context.Context, actor, id string, m proxy.Model, key string) (map[string]any, error) {
+func (s Models) testReceipt(ctx context.Context, actor, id string, m proxy.Model, key string, contextWindow *int) (map[string]any, error) {
 	if e := repo.Admin(ctx, s.Store.DB, actor, false); e != nil {
 		return nil, e
 	}
@@ -144,7 +145,25 @@ func (s Models) testReceipt(ctx context.Context, actor, id string, m proxy.Model
 	}
 	now := time.Now().UTC()
 	stamp := strconv.FormatInt(now.Unix(), 10)
-	return map[string]any{"connected": true, "usage_available": true, "receipt": stamp + "." + s.signature(actor, id, m, key, stamp), "expires_at": now.Add(10 * time.Minute)}, nil
+	// Older Backend replicas also accept this receipt during a rolling release.
+	out := map[string]any{
+		"connected": true, "usage_available": true, "expires_at": now.Add(10 * time.Minute),
+		"receipt": stamp + "." + s.signature(actor, id, m, key, stamp),
+	}
+	if contextWindow != nil {
+		out["context_window"] = *contextWindow
+	}
+	return out, nil
+}
+
+func (s Models) parseReceipt(actor, id string, m proxy.Model, key, receipt string) (time.Time, bool) {
+	stamp, sig, ok := strings.Cut(receipt, ".")
+	v, err := strconv.ParseInt(stamp, 10, 64)
+	tested := time.Unix(v, 0).UTC()
+	if !ok || err != nil || time.Since(tested) < 0 || time.Since(tested) > 10*time.Minute {
+		return time.Time{}, false
+	}
+	return tested, hmac.Equal([]byte(sig), []byte(s.signature(actor, id, m, key, stamp)))
 }
 
 func (s Models) Save(ctx context.Context, actor, id string, p proxy.ModelPatch) (proxy.Model, error) {
@@ -157,16 +176,19 @@ func (s Models) Save(ctx context.Context, actor, id string, p proxy.ModelPatch) 
 	}
 	changed := id == "" || old.Protocol != m.Protocol || old.UpstreamID != m.UpstreamID || old.BaseURL != m.BaseURL || p.APIKey != nil
 	if changed {
-		m.Validated, m.TestedAt = false, nil
+		m.Validated, m.TestedAt, m.ContextWindow = false, nil, nil
 	}
 	if p.Receipt != "" {
-		stamp, sig, ok := strings.Cut(p.Receipt, ".")
-		v, err := strconv.ParseInt(stamp, 10, 64)
-		tested := time.Unix(v, 0).UTC()
-		if !ok || err != nil || time.Since(tested) < 0 || time.Since(tested) > 10*time.Minute || !hmac.Equal([]byte(sig), []byte(s.signature(actor, id, m, key, stamp))) {
+		tested, ok := s.parseReceipt(actor, id, m, key, p.Receipt)
+		if !ok {
 			return m, platform.Fail("model_test_required", 409, "测试凭证过期或配置已修改，请重新测试")
 		}
 		m.Validated, m.TestedAt = true, &tested
+		// Read optional metadata from the verified upstream rather than carrying
+		// it in the receipt or accepting a value supplied by the caller.
+		if window := existing.FetchModelContextWindow(ctx, s.Upstream.HTTP, m.Protocol, m.BaseURL, m.UpstreamID, key); window != nil {
+			m.ContextWindow = window
+		}
 	}
 	if m.Enabled && !m.Validated || m.Default && !m.Enabled {
 		return m, platform.Fail("model_test_required", 409, "请验证并启用模型后再设为默认")

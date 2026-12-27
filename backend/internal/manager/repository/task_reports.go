@@ -270,6 +270,9 @@ func taskReportText(src reportSource, r service.TaskResult) string {
 	body := map[string]any{"background_process_count": src.background, "has_unknown_tool_results": src.unknown, "queued_input_count": src.queued, "task_id": src.task, "turn_id": r.TurnID, "input_id": src.input, "artifact_candidates": src.artifacts}
 	if src.trigger != nil {
 		body["trigger"] = src.trigger
+		if src.background == nil {
+			body["background_activity_unknown"] = true
+		}
 	}
 	if src.schedule.Name != "" {
 		body["scheduled_task"] = src.schedule
