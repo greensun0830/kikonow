@@ -46,7 +46,6 @@ const props = defineProps<{
   referralCode?: string;
   modal?: boolean;
   theme?: 'light' | 'dark';
-  contextHint?: string;
   busy?: boolean;
 }>();
 
@@ -947,9 +946,11 @@ onUnmounted(() => {
       <div class="auth-brand-header">
         <div class="auth-brand-row">
           <div class="auth-brand-identity">
-            <img src="/brand/mark.svg" class="auth-brand-mark" alt="" aria-hidden="true" />
-            <span class="auth-brand-name">{{ t('common.brand.short') }}</span>
-            <span v-if="!modal" class="auth-brand-badge">{{ t('common.brand.descriptor') }}</span>
+            <img :src="theme === 'dark' ? '/brand/mark-dark.svg' : '/brand/mark.svg'" class="auth-brand-mark" alt="" aria-hidden="true" />
+            <div class="auth-brand-wordmark">
+              <span class="auth-brand-name">{{ t('common.brand.short') }}</span>
+              <span v-if="!modal" class="auth-brand-badge">{{ t('common.brand.descriptor') }}</span>
+            </div>
           </div>
           <LanguageSwitcher v-if="!modal" variant="pill" compact />
           <button
@@ -975,29 +976,6 @@ onUnmounted(() => {
                 : (loginMethod === 'forgot' ? t('shell.auth.title.forgot') : t('shell.auth.title.login'))
           }}
         </h1>
-        <p class="auth-subtitle">
-          {{
-            activeTab === 'wechat'
-              ? t('shell.auth.subtitle.wechat')
-              : activeTab === 'register'
-                ? (initialAdminSetup ? t('shell.auth.subtitle.adminSetup') : (registerMethod === 'sms' && smsEnabled ? t('shell.auth.subtitle.registerSms') : t('shell.auth.subtitle.register')))
-                : loginMethod === 'forgot'
-                  ? t('shell.auth.subtitle.forgot')
-                  : (realPlatform
-                    ? (smsEnabled && wechatEnabled
-                      ? t('shell.auth.subtitle.loginWithSmsAndWechat')
-                      : smsEnabled
-                        ? t('shell.auth.subtitle.loginWithSms')
-                        : wechatEnabled
-                          ? t('shell.auth.subtitle.loginWithWechat')
-                          : (codeEnabled ? t('shell.auth.subtitle.loginCodeOrPassword') : t('shell.auth.subtitle.loginPasswordOnly')))
-                    : t('shell.auth.subtitle.loginDemo'))
-          }}
-        </p>
-        <p v-if="modal && contextHint" class="auth-context-hint" data-testid="home-auth-context-hint">
-          <span class="auth-context-dot" aria-hidden="true" />
-          <span>{{ contextHint }}</span>
-        </p>
       </div>
 
       <NAlert v-if="isProcessingOAuthCallback || isProcessingWechatCallback" type="info" :show-icon="true" class="auth-alert">
@@ -1799,8 +1777,11 @@ onUnmounted(() => {
   display: flex;
   align-items: center;
   justify-content: center;
-  padding: 24px 16px;
-  background: var(--id-bg-canvas);
+  padding: 32px 16px;
+  background:
+    radial-gradient(62% 48% at 80% 0%, rgba(43, 207, 153, 0.12) 0%, transparent 64%),
+    radial-gradient(48% 40% at 15% 100%, rgba(10, 131, 92, 0.06) 0%, transparent 60%),
+    var(--id-bg-canvas);
   color: var(--id-text-primary);
   font-family: var(--id-font-sans);
 }
@@ -1809,29 +1790,32 @@ onUnmounted(() => {
   width: 100%;
   color: var(--id-text-primary);
   font-family: var(--id-font-sans);
-  --id-accent-primary: #0b8f66;
-  --id-accent-primary-hover: #087250;
+  --id-accent-primary: #0A835C;
+  --id-accent-primary-hover: #086E4D;
   --id-focus-ring: 0 0 0 3px rgba(43, 207, 153, 0.24);
 }
 
 .auth-modal-host.is-dark {
   --id-bg-surface: #151716;
-  --id-bg-muted: #1e2120;
+  --id-bg-muted: #1E2120;
   --id-border-subtle: rgba(255, 255, 255, 0.12);
-  --id-border-hairline: rgba(255, 255, 255, 0.08);
-  --id-text-primary: #f4f6f5;
-  --id-text-secondary: #b4beb9;
-  --id-text-muted: #8a9590;
-  --id-accent-primary: #2bcf99;
-  --id-accent-primary-hover: #4fe0b0;
+  --id-border-hairline: rgba(255, 255, 255, 0.09);
+  --id-text-primary: #F4F6F5;
+  --id-text-secondary: #C5CECA;
+  --id-text-muted: #8F9B95;
+  --id-accent-primary: #2BCF99;
+  --id-accent-primary-hover: #4FE0B0;
 }
 
 .auth-card {
-  width: min(440px, 100%);
-  background: var(--id-bg-surface);
+  width: min(444px, 100%);
+  background:
+    radial-gradient(95% 42% at 100% 0%, rgba(43, 207, 153, 0.10) 0%, transparent 62%),
+    var(--id-bg-surface);
   border: 1px solid var(--id-border-subtle);
-  border-radius: var(--id-radius-lg);
-  padding: 24px;
+  border-radius: 20px;
+  box-shadow: var(--id-shadow-lg);
+  padding: 28px 28px 24px;
   display: flex;
   flex-direction: column;
   gap: 16px;
@@ -1841,6 +1825,7 @@ onUnmounted(() => {
   width: 100%;
   border: 0;
   border-radius: 20px;
+  box-shadow: none;
   padding: 24px 24px 22px;
   background:
     radial-gradient(95% 45% at 100% 0%, rgba(43, 207, 153, 0.12) 0%, transparent 62%),
@@ -1883,36 +1868,6 @@ onUnmounted(() => {
   box-shadow: var(--id-focus-ring);
 }
 
-.auth-context-hint {
-  margin: 4px 0 0;
-  padding: 8px 12px;
-  border-radius: 10px;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  font-size: 12.5px;
-  line-height: 1.45;
-  font-weight: 500;
-  background: rgba(43, 207, 153, 0.1);
-  border: 1px solid rgba(11, 143, 102, 0.22);
-  color: #0a684a;
-}
-
-.auth-modal-host.is-dark .auth-context-hint {
-  background: rgba(43, 207, 153, 0.12);
-  border-color: rgba(43, 207, 153, 0.3);
-  color: #8af0cb;
-}
-
-.auth-context-dot {
-  width: 7px;
-  height: 7px;
-  border-radius: 999px;
-  background: #2bcf99;
-  flex: none;
-  box-shadow: 0 0 0 3px rgba(43, 207, 153, 0.22);
-}
-
 .auth-brand-header {
   display: flex;
   flex-direction: column;
@@ -1929,48 +1884,54 @@ onUnmounted(() => {
 .auth-brand-identity {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 10px;
   min-width: 0;
-  flex-wrap: wrap;
+}
+
+.auth-brand-wordmark {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 1px;
+  min-width: 0;
 }
 
 .auth-brand-mark {
-  width: 24px;
+  width: 28px;
   height: 24px;
   display: block;
   object-fit: contain;
+  flex-shrink: 0;
 }
 
 .auth-brand-name {
   font-size: 16px;
-  font-weight: 700;
-  letter-spacing: -0.02em;
+  font-weight: 800;
+  letter-spacing: 0.05em;
+  line-height: 1.15;
   color: var(--id-text-primary);
 }
 
 .auth-brand-badge {
   font-size: 12px;
-  font-weight: 500;
-  color: var(--id-text-secondary);
-  background: var(--id-bg-muted);
-  border: 1px solid var(--id-border-subtle);
-  border-radius: var(--id-radius-sm);
-  padding: 2px 8px;
+  font-weight: 400;
+  line-height: 1.3;
+  color: var(--id-text-muted);
+  background: transparent;
+  border: 0;
+  padding: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .auth-title {
-  margin: 4px 0 0;
-  font-size: 20px;
-  line-height: 28px;
-  font-weight: 600;
+  margin: 6px 0 0;
+  font-size: 22px;
+  line-height: 1.3;
+  font-weight: 700;
+  letter-spacing: -0.02em;
   color: var(--id-text-primary);
-}
-
-.auth-subtitle {
-  margin: 0;
-  font-size: 13px;
-  line-height: 20px;
-  color: var(--id-text-secondary);
 }
 
 .auth-alert {
@@ -2211,7 +2172,7 @@ onUnmounted(() => {
   justify-content: center;
   gap: 6px 12px;
   flex-wrap: wrap;
-  font-size: 11.5px;
+  font-size: 12px;
   color: var(--id-text-muted);
 }
 
