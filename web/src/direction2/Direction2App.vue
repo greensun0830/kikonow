@@ -35,7 +35,9 @@ import type { UserProfile, WorkspaceInfo, GlobalSearchResultItem, AuthSessionRes
 import LanguageSwitcher from './components/LanguageSwitcher.vue';
 import RailNavIcon, { type RailNavIconKind } from './components/RailNavIcon.vue';
 import SiteContactModal from './components/SiteContactModal.vue';
-import { hasSiteContactInfo, loadSiteInfo } from './api/site';
+import AccountSecurityModal from './components/AccountSecurityModal.vue';
+import { allPublicLegalDocuments, hasSiteContactInfo, loadSiteInfo } from './api/site';
+import { legalDocumentPath, localizedLegalTitle } from './api/legal';
 import { provideWorkbenchFullscreen } from './composables/useWorkbenchFullscreen';
 import { useI18n } from './i18n';
 import { naiveLocale, naiveDateLocale } from './i18n/naive';
@@ -120,10 +122,16 @@ const subParam = ref<string | undefined>(undefined);
 const isMobileSidebarOpen = ref(false);
 const showAccountPopover = ref(false);
 const showSiteContactModal = ref(false);
+const showAccountSecurityModal = ref(false);
 function openSiteContactModal() {
   showAccountPopover.value = false;
   isMobileSidebarOpen.value = false;
   showSiteContactModal.value = true;
+}
+function openAccountSecurityModal() {
+  showAccountPopover.value = false;
+  isMobileSidebarOpen.value = false;
+  showAccountSecurityModal.value = true;
 }
 function openWorkspaceMcpDrawer() {
   showAccountPopover.value = false;
@@ -1420,11 +1428,22 @@ function openApproval(id: string) {
                     <div class="popover-divider" aria-hidden="true"></div>
 
                     <div class="popover-nav-list" role="group" :aria-label="t('shell.account.actionsAria')">
+                      <button v-if="realPlatform" type="button" class="pop-nav-item pop-nav-item--btn" data-testid="account-security-trigger" @click="openAccountSecurityModal">{{ t('shell.account.accountSecurity') }}</button>
                       <button type="button" class="pop-nav-item pop-nav-item--btn" @click="navigate('settings')">{{ t('shell.account.workspaceSettings') }}</button>
                       <button v-if="canOpenPlatformAdmin" type="button" class="pop-nav-item pop-nav-item--btn" @click="navigate('platform-admin')">{{ t('shell.nav.platformAdmin') }}</button>
                       <button v-if="realPlatform" type="button" class="pop-nav-item pop-nav-item--btn" @click="navigate('credits')">{{ t('shell.nav.credits') }}</button>
                       <a :href="docsUrl()" class="pop-nav-item pop-nav-item--link" target="_blank" rel="noopener noreferrer" @click="showAccountPopover = false">{{ t('common.links.docs') }}</a>
                       <a :href="blogUrl()" class="pop-nav-item pop-nav-item--link" target="_blank" rel="noopener noreferrer" @click="showAccountPopover = false">{{ t('common.links.blog') }}</a>
+                      <a
+                        v-for="doc in allPublicLegalDocuments"
+                        :key="doc.slug"
+                        :href="legalDocumentPath(doc.slug, locale)"
+                        class="pop-nav-item pop-nav-item--link"
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        :data-testid="`account-legal-${doc.slug}`"
+                        @click="showAccountPopover = false"
+                      >{{ localizedLegalTitle(doc, locale) }}</a>
                       <button v-if="hasSiteContactInfo" type="button" class="pop-nav-item pop-nav-item--btn" data-testid="account-site-contact-trigger" @click="openSiteContactModal">{{ t('shell.siteContact.entryLabel') }}</button>
                       <button
                         type="button"
@@ -1561,6 +1580,7 @@ function openApproval(id: string) {
                 @open-assistant="openAssistantWithDraft"
                 @assistant-demo="openAssistantDemo"
                 @switch-workspace="requestSwitchWorkspace"
+                @open-account-security="openAccountSecurityModal"
                 @logout="requestLogout"
               />
               <EmployeePlazaView
@@ -1578,6 +1598,7 @@ function openApproval(id: string) {
                 @open-template="openTemplateFromHome"
                 @open-assistant="openAssistantWithDraft"
                 @switch-workspace="requestSwitchWorkspace"
+                @open-account-security="openAccountSecurityModal"
                 @logout="requestLogout"
               />
               <AgentMarketView v-else-if="realPlatform && currentView === 'templates'" :key="'templates-' + (currentUser?.id || '') + '-' + activeWorkspaceId" :initial-tab="subParam" :launch="templateLaunch" :platform-admin="currentUser?.isPlatformAdmin===true" :assistant-agent-id="assistantEntry?.agent_id" :assistant-cards="assistantEntry?.cards" :onboarding-collapsed="assistantEntry?.onboarding_collapsed" :onboarding-reset-version="assistantEntry?.onboarding_reset_version" @onboarding-collapsed="handleOnboardingCollapsed" @assistant-demo="openAssistant" @open-assistant="openAssistant()" @navigate="navigate"/>
@@ -1649,6 +1670,12 @@ function openApproval(id: string) {
           </template>
         </NModal>
         <SiteContactModal v-model:show="showSiteContactModal" />
+        <AccountSecurityModal
+          v-if="realPlatform"
+          v-model:show="showAccountSecurityModal"
+          :user="currentUser"
+          @user-updated="u => { currentUser = u; }"
+        />
       </div>
     </NMessageProvider>
     </NDialogProvider>

@@ -4234,12 +4234,33 @@ CREATE TABLE public.manager_xiaohongshu_dispatches (
 
 
 --
+-- Name: platform_account_wechat_identities; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.platform_account_wechat_identities (
+    account_id uuid NOT NULL,
+    app_id text NOT NULL,
+    openid text NOT NULL,
+    unionid text DEFAULT ''::text NOT NULL,
+    nickname text DEFAULT ''::text NOT NULL,
+    avatar_url text DEFAULT ''::text NOT NULL,
+    bound_at timestamp with time zone DEFAULT now() NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT platform_account_wechat_identities_app_id_check CHECK (((app_id <> ''::text) AND (length(app_id) <= 256))),
+    CONSTRAINT platform_account_wechat_identities_avatar_url_check CHECK ((length(avatar_url) <= 2048)),
+    CONSTRAINT platform_account_wechat_identities_nickname_check CHECK ((length(nickname) <= 200)),
+    CONSTRAINT platform_account_wechat_identities_openid_check CHECK (((openid <> ''::text) AND (length(openid) <= 256))),
+    CONSTRAINT platform_account_wechat_identities_unionid_check CHECK ((length(unionid) <= 256))
+);
+
+
+--
 -- Name: platform_accounts; Type: TABLE; Schema: public; Owner: -
 --
 
 CREATE TABLE public.platform_accounts (
     id uuid NOT NULL,
-    email text NOT NULL,
+    email text,
     name text NOT NULL,
     password_hash text,
     email_verified boolean DEFAULT false NOT NULL,
@@ -4248,10 +4269,17 @@ CREATE TABLE public.platform_accounts (
     platform_admin_version bigint DEFAULT 1 NOT NULL,
     mcp_workspace_id uuid,
     market_onboarding_collapsed_version bigint,
+    phone text,
+    phone_verified boolean DEFAULT false NOT NULL,
     CONSTRAINT platform_accounts_email_check CHECK ((email = lower(email))),
+    CONSTRAINT platform_accounts_email_nonempty_check CHECK (((email IS NULL) OR (email <> ''::text))),
     CONSTRAINT platform_accounts_market_onboarding_collapsed_version_check CHECK (((market_onboarding_collapsed_version IS NULL) OR (market_onboarding_collapsed_version >= 0))),
+    CONSTRAINT platform_accounts_phone_check CHECK (((phone IS NULL) OR (phone ~ '^\+861[3-9][0-9]{9}$'::text))),
+    CONSTRAINT platform_accounts_phone_verified_check CHECK (((NOT phone_verified) OR (phone IS NOT NULL))),
     CONSTRAINT platform_accounts_platform_admin_version_check CHECK ((platform_admin_version > 0)),
-    CONSTRAINT platform_mcp_identity CHECK (((mcp_workspace_id IS NULL) OR ((email = ('mcp:'::text || (id)::text)) AND (password_hash IS NULL) AND (NOT email_verified) AND (NOT is_platform_admin))))
+    CONSTRAINT platform_accounts_verified_requires_email CHECK (((NOT email_verified) OR (email IS NOT NULL))),
+    CONSTRAINT platform_mcp_identity CHECK (((mcp_workspace_id IS NULL) OR ((email IS NOT NULL) AND (email = ('mcp:'::text || (id)::text)) AND (password_hash IS NULL) AND (NOT email_verified) AND (NOT is_platform_admin)))),
+    CONSTRAINT platform_mcp_no_phone CHECK (((mcp_workspace_id IS NULL) OR ((phone IS NULL) AND (NOT phone_verified))))
 );
 
 
@@ -4910,7 +4938,7 @@ CREATE TABLE public.platform_email_challenges (
     sent_at timestamp with time zone,
     send_retry_at timestamp with time zone,
     CONSTRAINT platform_email_challenges_attempts_check CHECK ((attempts >= 0)),
-    CONSTRAINT platform_email_challenges_purpose_check CHECK ((purpose = ANY (ARRAY['register'::text, 'login'::text, 'reset_password'::text, 'verify_login'::text])))
+    CONSTRAINT platform_email_challenges_purpose_check CHECK ((purpose = ANY (ARRAY['register'::text, 'login'::text, 'reset_password'::text, 'verify_login'::text, 'bind_email'::text])))
 );
 
 
@@ -5193,6 +5221,24 @@ CREATE TABLE public.platform_landing_page_settings (
 
 
 --
+-- Name: platform_legal_settings; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.platform_legal_settings (
+    singleton boolean DEFAULT true NOT NULL,
+    version bigint DEFAULT 0 NOT NULL,
+    enabled boolean DEFAULT false NOT NULL,
+    require_consent_on_register boolean DEFAULT true NOT NULL,
+    documents jsonb DEFAULT '[]'::jsonb NOT NULL,
+    updated_by uuid,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT platform_legal_settings_documents_check CHECK (((jsonb_typeof(documents) = 'array'::text) AND (jsonb_array_length(documents) <= 12))),
+    CONSTRAINT platform_legal_settings_singleton_check CHECK (singleton),
+    CONSTRAINT platform_legal_settings_version_check CHECK ((version >= 0))
+);
+
+
+--
 -- Name: platform_local_first_run; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -5439,7 +5485,7 @@ CREATE TABLE public.platform_oauth_app_configs (
     legacy_grant_pin text NOT NULL,
     updated_by uuid,
     updated_at timestamp with time zone DEFAULT now() NOT NULL,
-    CONSTRAINT platform_oauth_app_configs_check CHECK (((provider = 'github'::text) AND (purpose = 'plugin'::text))),
+    CONSTRAINT platform_oauth_app_configs_check CHECK ((((provider = 'github'::text) AND (purpose = 'plugin'::text)) OR ((provider = 'wechat'::text) AND (purpose = 'auth'::text)))),
     CONSTRAINT platform_oauth_app_configs_check1 CHECK (((NOT enabled) OR ((client_id <> ''::text) AND (octet_length(client_secret) > 0)))),
     CONSTRAINT platform_oauth_app_configs_client_id_check CHECK ((length(client_id) <= 256)),
     CONSTRAINT platform_oauth_app_configs_legacy_grant_pin_check CHECK (((legacy_grant_pin = ''::text) OR (legacy_grant_pin ~ '^[0-9a-f]{64}$'::text))),
@@ -5834,6 +5880,52 @@ CREATE TABLE public.platform_skills (
 
 
 --
+-- Name: platform_sms_challenges; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.platform_sms_challenges (
+    id uuid NOT NULL,
+    phone text NOT NULL,
+    purpose text NOT NULL,
+    code_hash text NOT NULL,
+    attempts integer DEFAULT 0 NOT NULL,
+    expires_at timestamp with time zone NOT NULL,
+    consumed_at timestamp with time zone,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    sent_at timestamp with time zone,
+    send_retry_at timestamp with time zone,
+    CONSTRAINT platform_sms_challenges_attempts_check CHECK ((attempts >= 0)),
+    CONSTRAINT platform_sms_challenges_phone_check CHECK ((phone ~ '^\+861[3-9][0-9]{9}$'::text)),
+    CONSTRAINT platform_sms_challenges_purpose_check CHECK ((purpose = 'auth'::text))
+);
+
+
+--
+-- Name: platform_sms_settings; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.platform_sms_settings (
+    singleton boolean NOT NULL,
+    version bigint NOT NULL,
+    enabled boolean NOT NULL,
+    provider text NOT NULL,
+    sign_name text NOT NULL,
+    template_code text NOT NULL,
+    region text DEFAULT ''::text NOT NULL,
+    sdk_app_id text DEFAULT ''::text NOT NULL,
+    access_key_id text NOT NULL,
+    access_key_secret_ciphertext bytea,
+    template_include_ttl boolean DEFAULT false NOT NULL,
+    updated_by uuid NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT platform_sms_settings_enabled_provider_check CHECK (((NOT enabled) OR (provider = ANY (ARRAY['aliyun'::text, 'tencent'::text])))),
+    CONSTRAINT platform_sms_settings_provider_check CHECK ((provider = ANY (ARRAY[''::text, 'aliyun'::text, 'tencent'::text]))),
+    CONSTRAINT platform_sms_settings_singleton_check CHECK (singleton),
+    CONSTRAINT platform_sms_settings_version_check CHECK ((version > 0))
+);
+
+
+--
 -- Name: platform_task_link_settings; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -5991,6 +6083,49 @@ CREATE TABLE public.platform_web_groups (
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     CONSTRAINT platform_web_groups_status_check CHECK ((status = ANY (ARRAY['active'::text, 'archived'::text]))),
     CONSTRAINT platform_web_groups_title_check CHECK (((length(title) >= 1) AND (length(title) <= 200)))
+);
+
+
+--
+-- Name: platform_wechat_auth_attempts; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.platform_wechat_auth_attempts (
+    id uuid NOT NULL,
+    purpose text NOT NULL,
+    state_hash text NOT NULL,
+    client_secret_hash text NOT NULL,
+    actor_id uuid,
+    session_hash text DEFAULT ''::text NOT NULL,
+    referral_code text DEFAULT ''::text NOT NULL,
+    app_id text NOT NULL,
+    app_pin text NOT NULL,
+    status text DEFAULT 'pending'::text NOT NULL,
+    wechat_openid text DEFAULT ''::text NOT NULL,
+    wechat_unionid text DEFAULT ''::text NOT NULL,
+    wechat_nickname text DEFAULT ''::text NOT NULL,
+    wechat_avatar_url text DEFAULT ''::text NOT NULL,
+    error_code text DEFAULT ''::text NOT NULL,
+    error_message text DEFAULT ''::text NOT NULL,
+    expires_at timestamp with time zone NOT NULL,
+    verified_at timestamp with time zone,
+    completed_at timestamp with time zone,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT platform_wechat_auth_attempts_app_id_check CHECK (((app_id <> ''::text) AND (length(app_id) <= 256))),
+    CONSTRAINT platform_wechat_auth_attempts_app_pin_check CHECK ((app_pin ~ '^[0-9a-f]{64}$'::text)),
+    CONSTRAINT platform_wechat_auth_attempts_check CHECK (((purpose = 'bind'::text) = (actor_id IS NOT NULL))),
+    CONSTRAINT platform_wechat_auth_attempts_check1 CHECK (((purpose <> 'bind'::text) OR (session_hash <> ''::text))),
+    CONSTRAINT platform_wechat_auth_attempts_check2 CHECK (((purpose <> 'bind'::text) OR (referral_code = ''::text))),
+    CONSTRAINT platform_wechat_auth_attempts_client_secret_hash_check CHECK ((client_secret_hash ~ '^[0-9a-f]{64}$'::text)),
+    CONSTRAINT platform_wechat_auth_attempts_error_code_check CHECK ((length(error_code) <= 128)),
+    CONSTRAINT platform_wechat_auth_attempts_error_message_check CHECK ((length(error_message) <= 500)),
+    CONSTRAINT platform_wechat_auth_attempts_purpose_check CHECK ((purpose = ANY (ARRAY['login'::text, 'bind'::text]))),
+    CONSTRAINT platform_wechat_auth_attempts_state_hash_check CHECK ((state_hash ~ '^[0-9a-f]{64}$'::text)),
+    CONSTRAINT platform_wechat_auth_attempts_status_check CHECK ((status = ANY (ARRAY['pending'::text, 'verified'::text, 'completed'::text, 'failed'::text]))),
+    CONSTRAINT platform_wechat_auth_attempts_wechat_avatar_url_check CHECK ((length(wechat_avatar_url) <= 2048)),
+    CONSTRAINT platform_wechat_auth_attempts_wechat_nickname_check CHECK ((length(wechat_nickname) <= 200)),
+    CONSTRAINT platform_wechat_auth_attempts_wechat_openid_check CHECK ((length(wechat_openid) <= 256)),
+    CONSTRAINT platform_wechat_auth_attempts_wechat_unionid_check CHECK ((length(wechat_unionid) <= 256))
 );
 
 
@@ -7539,6 +7674,22 @@ ALTER TABLE ONLY public.manager_xiaohongshu_dispatches
 
 
 --
+-- Name: platform_account_wechat_identities platform_account_wechat_identities_app_id_openid_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.platform_account_wechat_identities
+    ADD CONSTRAINT platform_account_wechat_identities_app_id_openid_key UNIQUE (app_id, openid);
+
+
+--
+-- Name: platform_account_wechat_identities platform_account_wechat_identities_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.platform_account_wechat_identities
+    ADD CONSTRAINT platform_account_wechat_identities_pkey PRIMARY KEY (account_id);
+
+
+--
 -- Name: platform_accounts platform_accounts_email_key; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -7560,6 +7711,14 @@ ALTER TABLE ONLY public.platform_accounts
 
 ALTER TABLE ONLY public.platform_accounts
     ADD CONSTRAINT platform_accounts_mcp_workspace_id_key UNIQUE (mcp_workspace_id);
+
+
+--
+-- Name: platform_accounts platform_accounts_phone_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.platform_accounts
+    ADD CONSTRAINT platform_accounts_phone_key UNIQUE (phone);
 
 
 --
@@ -8107,6 +8266,14 @@ ALTER TABLE ONLY public.platform_landing_page_settings
 
 
 --
+-- Name: platform_legal_settings platform_legal_settings_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.platform_legal_settings
+    ADD CONSTRAINT platform_legal_settings_pkey PRIMARY KEY (singleton);
+
+
+--
 -- Name: platform_local_first_run platform_local_first_run_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -8451,6 +8618,22 @@ ALTER TABLE ONLY public.platform_skills
 
 
 --
+-- Name: platform_sms_challenges platform_sms_challenges_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.platform_sms_challenges
+    ADD CONSTRAINT platform_sms_challenges_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: platform_sms_settings platform_sms_settings_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.platform_sms_settings
+    ADD CONSTRAINT platform_sms_settings_pkey PRIMARY KEY (singleton);
+
+
+--
 -- Name: platform_task_link_settings platform_task_link_settings_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -8528,6 +8711,22 @@ ALTER TABLE ONLY public.platform_web_groups
 
 ALTER TABLE ONLY public.platform_web_groups
     ADD CONSTRAINT platform_web_groups_workspace_id_id_key UNIQUE (workspace_id, id);
+
+
+--
+-- Name: platform_wechat_auth_attempts platform_wechat_auth_attempts_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.platform_wechat_auth_attempts
+    ADD CONSTRAINT platform_wechat_auth_attempts_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: platform_wechat_auth_attempts platform_wechat_auth_attempts_state_hash_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.platform_wechat_auth_attempts
+    ADD CONSTRAINT platform_wechat_auth_attempts_state_hash_key UNIQUE (state_hash);
 
 
 --
@@ -9299,6 +9498,13 @@ CREATE UNIQUE INDEX manager_work_items_active_root ON public.manager_work_items 
 
 
 --
+-- Name: platform_account_wechat_identities_unionid_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX platform_account_wechat_identities_unionid_idx ON public.platform_account_wechat_identities USING btree (unionid) WHERE (unionid <> ''::text);
+
+
+--
 -- Name: platform_agent_model_keys_payer; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -9642,6 +9848,13 @@ CREATE INDEX platform_skills_list_idx ON public.platform_skills USING btree (wor
 
 
 --
+-- Name: platform_sms_challenges_phone_purpose; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX platform_sms_challenges_phone_purpose ON public.platform_sms_challenges USING btree (phone, purpose, created_at DESC);
+
+
+--
 -- Name: platform_video_chat_request; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -9681,6 +9894,13 @@ CREATE INDEX platform_videos_task_started ON public.platform_video_generations U
 --
 
 CREATE UNIQUE INDEX platform_web_group_one_owner ON public.platform_web_group_members USING btree (group_id) WHERE ((role = 'owner'::text) AND (status = 'active'::text));
+
+
+--
+-- Name: platform_wechat_auth_attempts_expires_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX platform_wechat_auth_attempts_expires_idx ON public.platform_wechat_auth_attempts USING btree (expires_at);
 
 
 --
@@ -12071,6 +12291,14 @@ ALTER TABLE ONLY public.manager_xiaohongshu_dispatches
 
 
 --
+-- Name: platform_account_wechat_identities platform_account_wechat_identities_account_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.platform_account_wechat_identities
+    ADD CONSTRAINT platform_account_wechat_identities_account_id_fkey FOREIGN KEY (account_id) REFERENCES public.platform_accounts(id) ON DELETE CASCADE;
+
+
+--
 -- Name: platform_accounts platform_accounts_mcp_workspace_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -12911,6 +13139,14 @@ ALTER TABLE ONLY public.platform_landing_page_settings
 
 
 --
+-- Name: platform_legal_settings platform_legal_settings_updated_by_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.platform_legal_settings
+    ADD CONSTRAINT platform_legal_settings_updated_by_fkey FOREIGN KEY (updated_by) REFERENCES public.platform_accounts(id) ON DELETE SET NULL;
+
+
+--
 -- Name: platform_local_first_run platform_local_first_run_account_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -13311,6 +13547,14 @@ ALTER TABLE ONLY public.platform_skills
 
 
 --
+-- Name: platform_sms_settings platform_sms_settings_updated_by_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.platform_sms_settings
+    ADD CONSTRAINT platform_sms_settings_updated_by_fkey FOREIGN KEY (updated_by) REFERENCES public.platform_accounts(id);
+
+
+--
 -- Name: platform_task_link_settings platform_task_link_settings_updated_by_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -13452,6 +13696,14 @@ ALTER TABLE ONLY public.platform_web_groups
 
 ALTER TABLE ONLY public.platform_web_groups
     ADD CONSTRAINT platform_web_groups_workspace_id_fkey FOREIGN KEY (workspace_id) REFERENCES public.platform_workspaces(id);
+
+
+--
+-- Name: platform_wechat_auth_attempts platform_wechat_auth_attempts_actor_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.platform_wechat_auth_attempts
+    ADD CONSTRAINT platform_wechat_auth_attempts_actor_id_fkey FOREIGN KEY (actor_id) REFERENCES public.platform_accounts(id) ON DELETE CASCADE;
 
 
 --

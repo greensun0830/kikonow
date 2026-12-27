@@ -8,6 +8,8 @@ import { creditsApi, type Settings } from '../api/credits';
 import OfficialModelsView from './OfficialModelsView.vue';
 import MyCreditsView from './MyCreditsView.vue';
 import PlatformMailSettings from './PlatformMailSettings.vue';
+import PlatformSmsSettings from './PlatformSmsSettings.vue';
+import PlatformWechatLoginSettings from './PlatformWechatLoginSettings.vue';
 import PlatformGithubOAuthSettings from './PlatformGithubOAuthSettings.vue';
 import PlatformReferralSettings from './PlatformReferralSettings.vue';
 import PlatformMCPNetworkSettings from './PlatformMCPNetworkSettings.vue';
@@ -18,11 +20,12 @@ import PlatformTimezoneSettings from './PlatformTimezoneSettings.vue';
 import PlatformDeveloperModeSettings from './PlatformDeveloperModeSettings.vue';
 import PlatformLandingPageSettings from './PlatformLandingPageSettings.vue';
 import PlatformSiteSettings from './PlatformSiteSettings.vue';
+import PlatformLegalSettings from './PlatformLegalSettings.vue';
 import PlatformOnboardingSettings from './PlatformOnboardingSettings.vue';
 import { t } from '../i18n';
 
 
-interface Account { id:string; name:string; email:string; is_platform_admin:boolean; platform_admin_version:number; credit_balance:string }
+interface Account { id:string; name:string; email:string; phone?:string; phone_verified?:boolean; wechat_bound?:boolean; wechat_nickname?:string; is_platform_admin:boolean; platform_admin_version:number; credit_balance:string }
 import PlatformGenerationSettings from './PlatformGenerationSettings.vue';
 const imageEditor = ref<InstanceType<typeof PlatformGenerationSettings>>();
 const videoEditor = ref<InstanceType<typeof PlatformGenerationSettings>>();
@@ -32,8 +35,8 @@ function selectGeneration(kind: 'image' | 'video') {
   generationTab.value = kind;
   if (kind === 'video') videosOpened.value = true;
 }
-type AdminSection = 'users' | 'registration' | 'images' | 'models' | 'sharing' | 'integrations' | 'scheduling' | 'landing' | 'site' | 'onboarding' | 'developer';
-const validSections = new Set<AdminSection>(['users', 'registration', 'models', 'sharing', 'integrations', 'images', 'scheduling', 'landing', 'site', 'onboarding', 'developer']);
+type AdminSection = 'users' | 'registration' | 'images' | 'models' | 'sharing' | 'integrations' | 'scheduling' | 'landing' | 'site' | 'legal' | 'onboarding' | 'developer';
+const validSections = new Set<AdminSection>(['users', 'registration', 'models', 'sharing', 'integrations', 'images', 'scheduling', 'landing', 'site', 'legal', 'onboarding', 'developer']);
 function normalizeSection(section?: string): AdminSection {
   if (section === 'community') return 'site';
   return section && validSections.has(section as AdminSection) ? (section as AdminSection) : 'users';
@@ -44,12 +47,15 @@ const tab = ref<AdminSection>(normalizeSection(props.initialSection));
 const registrationOpened = ref(false), integrationsOpened = ref(false), sharingOpened = ref(false);
 let usersLoaded = false;
 const mailEditor = ref<InstanceType<typeof PlatformMailSettings>>();
+const smsEditor = ref<InstanceType<typeof PlatformSmsSettings>>();
+const wechatLoginEditor = ref<InstanceType<typeof PlatformWechatLoginSettings>>();
 const githubEditor = ref<InstanceType<typeof PlatformGithubOAuthSettings>>();
 const downloadsEditor = ref<InstanceType<typeof PlatformChannelDownloadSettings>>();
 const schedulingOpened = ref(false), timezoneEditor = ref<InstanceType<typeof PlatformTimezoneSettings>>();
 const landingOpened = ref(false), landingEditor = ref<InstanceType<typeof PlatformLandingPageSettings>>();
 const mcpNetworkEditor = ref<InstanceType<typeof PlatformMCPNetworkSettings>>();
 const siteOpened = ref(false), siteEditor = ref<InstanceType<typeof PlatformSiteSettings>>();
+const legalOpened = ref(false), legalEditor = ref<InstanceType<typeof PlatformLegalSettings>>();
 const wechatDraftEditor = ref<InstanceType<typeof PlatformWechatDraftSettings>>();
 const onboardingOpened = ref(false);
 const developerOpened = ref(false), developerEditor = ref<InstanceType<typeof PlatformDeveloperModeSettings>>();
@@ -68,6 +74,7 @@ function openSection(section: AdminSection) {
   if (section === 'scheduling') schedulingOpened.value = true;
   if (section === 'landing') landingOpened.value = true;
   if (section === 'site') siteOpened.value = true;
+  if (section === 'legal') legalOpened.value = true;
   if (section === 'onboarding') onboardingOpened.value = true;
   if (section === 'developer') developerOpened.value = true;
   if (section === 'images') imagesOpened.value = true;
@@ -84,10 +91,12 @@ watch(() => props.initialSection, section => {
   openSection(next);
   tab.value = next;
 });
-const hasUnsaved = () => mailEditor.value?.dirty === true || githubEditor.value?.dirty === true || downloadsEditor.value?.dirty === true || mcpNetworkEditor.value?.dirty === true || wechatDraftEditor.value?.dirty === true || taskLinksEditor.value?.dirty === true || videoEditor.value?.dirty === true || imageEditor.value?.dirty === true || timezoneEditor.value?.dirty === true || landingEditor.value?.dirty === true || siteEditor.value?.dirty === true || developerEditor.value?.dirty === true;
+const hasUnsaved = () => mailEditor.value?.dirty === true || smsEditor.value?.dirty === true || wechatLoginEditor.value?.dirty === true || githubEditor.value?.dirty === true || downloadsEditor.value?.dirty === true || mcpNetworkEditor.value?.dirty === true || wechatDraftEditor.value?.dirty === true || taskLinksEditor.value?.dirty === true || videoEditor.value?.dirty === true || imageEditor.value?.dirty === true || timezoneEditor.value?.dirty === true || landingEditor.value?.dirty === true || siteEditor.value?.dirty === true || legalEditor.value?.dirty === true || developerEditor.value?.dirty === true;
 async function save() {
   const entries: Array<{ editor: { dirty?: boolean; save: () => Promise<boolean> } | undefined; section: AdminSection; generation?: 'image' | 'video' }> = [
     { editor: mailEditor.value, section: 'registration' },
+    { editor: smsEditor.value, section: 'registration' },
+    { editor: wechatLoginEditor.value, section: 'registration' },
     { editor: githubEditor.value, section: 'integrations' },
     { editor: downloadsEditor.value, section: 'sharing' },
     { editor: taskLinksEditor.value, section: 'sharing' },
@@ -98,6 +107,7 @@ async function save() {
     { editor: timezoneEditor.value, section: 'scheduling' },
     { editor: landingEditor.value, section: 'landing' },
     { editor: siteEditor.value, section: 'site' },
+    { editor: legalEditor.value, section: 'legal' },
     { editor: developerEditor.value, section: 'developer' },
   ];
   for (const entry of entries) {
@@ -111,6 +121,8 @@ async function save() {
 }
 function discard() {
   mailEditor.value?.discard();
+  smsEditor.value?.discard();
+  wechatLoginEditor.value?.discard();
   githubEditor.value?.discard();
   downloadsEditor.value?.discard();
   taskLinksEditor.value?.discard();
@@ -121,6 +133,7 @@ function discard() {
   timezoneEditor.value?.discard();
   landingEditor.value?.discard();
   siteEditor.value?.discard();
+  legalEditor.value?.discard();
   developerEditor.value?.discard();
 }
 const draft = markRaw({
@@ -164,7 +177,7 @@ async function set(a: Account) {
     await platformRequest(`/accounts/${a.id}/platform-admin`, {method:'PATCH',body:JSON.stringify({version:a.platform_admin_version,is_platform_admin:!a.is_platform_admin})});
     if (mounted) await load();
   } catch(e) {
-    error.value=e instanceof D2ApiError && e.code==='platform_admin_password_required'
+    error.value=e instanceof D2ApiError && (e.code==='platform_admin_password_required' || e.code==='platform_admin_login_required')
       ? t('settings.admin.errorAdminPasswordRequired')
       : e instanceof Error ? e.message : t('settings.admin.roleUpdateFailed');
   }
@@ -209,7 +222,7 @@ onUnmounted(() => { guard?.unregister(draft); mounted = false; controller?.abort
       </D2PageHeader>
       <nav class="admin-subnav" :aria-label="t('settings.admin.navAria')">
         <NButton size="small" :aria-pressed="tab==='users'" :quaternary="tab !== 'users'" :type="tab==='users'?'primary':'default'" @click="selectSection('users')">{{ t('settings.admin.navUsers') }}</NButton>
-        <NButton size="small" :aria-pressed="tab==='registration'" :quaternary="tab !== 'registration'" :type="tab==='registration'?'primary':'default'" :class="{ 'has-unsaved-dot': mailEditor?.dirty }" @click="selectSection('registration')">{{ t('settings.admin.navRegistration') }}</NButton>
+        <NButton size="small" :aria-pressed="tab==='registration'" :quaternary="tab !== 'registration'" :type="tab==='registration'?'primary':'default'" :class="{ 'has-unsaved-dot': mailEditor?.dirty || smsEditor?.dirty || wechatLoginEditor?.dirty }" @click="selectSection('registration')">{{ t('settings.admin.navRegistration') }}</NButton>
         <NButton size="small" :aria-pressed="tab==='models'" :quaternary="tab !== 'models'" :type="tab==='models'?'primary':'default'" @click="selectSection('models')">{{ t('settings.models.title') }}</NButton>
         <NButton size="small" :aria-pressed="tab==='sharing'" :quaternary="tab !== 'sharing'" :type="tab==='sharing'?'primary':'default'" :class="{ 'has-unsaved-dot': downloadsEditor?.dirty || taskLinksEditor?.dirty || wechatDraftEditor?.dirty }" @click="selectSection('sharing')">{{ t('settings.admin.navSharing') }}</NButton>
         <NButton size="small" :aria-pressed="tab==='integrations'" :quaternary="tab !== 'integrations'" :type="tab==='integrations'?'primary':'default'" :class="{ 'has-unsaved-dot': githubEditor?.dirty || mcpNetworkEditor?.dirty }" @click="selectSection('integrations')">{{ t('settings.admin.navIntegrations') }}</NButton>
@@ -217,6 +230,7 @@ onUnmounted(() => { guard?.unregister(draft); mounted = false; controller?.abort
         <NButton size="small" :aria-pressed="tab==='scheduling'" :quaternary="tab !== 'scheduling'" :type="tab==='scheduling'?'primary':'default'" :class="{ 'has-unsaved-dot': timezoneEditor?.dirty }" @click="selectSection('scheduling')">{{ t('settings.admin.navScheduling') }}</NButton>
         <NButton size="small" :aria-pressed="tab==='landing'" :quaternary="tab !== 'landing'" :type="tab==='landing'?'primary':'default'" :class="{ 'has-unsaved-dot': landingEditor?.dirty }" @click="selectSection('landing')">{{ t('settings.admin.navLanding') }}</NButton>
         <NButton size="small" :aria-pressed="tab==='site'" :quaternary="tab !== 'site'" :type="tab==='site'?'primary':'default'" :class="{ 'has-unsaved-dot': siteEditor?.dirty }" @click="selectSection('site')">{{ t('settings.admin.navSite') }}</NButton>
+        <NButton size="small" :aria-pressed="tab==='legal'" :quaternary="tab !== 'legal'" :type="tab==='legal'?'primary':'default'" :class="{ 'has-unsaved-dot': legalEditor?.dirty }" @click="selectSection('legal')">{{ t('settings.admin.navLegal') }}</NButton>
         <NButton size="small" :aria-pressed="tab==='onboarding'" :quaternary="tab !== 'onboarding'" :type="tab==='onboarding'?'primary':'default'" @click="selectSection('onboarding')">{{ t('settings.admin.navOnboarding') }}</NButton>
         <NButton size="small" :aria-pressed="tab==='developer'" :quaternary="tab !== 'developer'" :type="tab==='developer'?'primary':'default'" :class="{ 'has-unsaved-dot': developerEditor?.dirty }" @click="selectSection('developer')">{{ t('settings.developerMode.title') }}</NButton>
       </nav>
@@ -225,6 +239,7 @@ onUnmounted(() => { guard?.unregister(draft); mounted = false; controller?.abort
     <PlatformTimezoneSettings v-if="schedulingOpened" v-show="tab==='scheduling'" ref="timezoneEditor" />
     <PlatformLandingPageSettings v-if="landingOpened" v-show="tab==='landing'" ref="landingEditor" />
     <PlatformSiteSettings v-if="siteOpened" v-show="tab==='site'" ref="siteEditor" />
+    <PlatformLegalSettings v-if="legalOpened" v-show="tab==='legal'" ref="legalEditor" />
     <PlatformDeveloperModeSettings v-if="developerOpened" v-show="tab==='developer'" ref="developerEditor" />
     <PlatformOnboardingSettings v-if="onboardingOpened" v-show="tab==='onboarding'" />
     <OfficialModelsView v-if="tab==='models'"/>
@@ -261,6 +276,8 @@ onUnmounted(() => { guard?.unregister(draft); mounted = false; controller?.abort
 
       <PlatformReferralSettings />
       <PlatformMailSettings ref="mailEditor" />
+      <PlatformSmsSettings ref="smsEditor" />
+      <PlatformWechatLoginSettings ref="wechatLoginEditor" />
     </section>
 
     <section v-if="tab==='users'" class="accounts-panel-stack">
@@ -290,10 +307,18 @@ onUnmounted(() => { guard?.unregister(draft); mounted = false; controller?.abort
           </div>
           <article v-for="a in items" :key="a.id" class="account-row">
             <div class="account-identity">
-              <span class="account-avatar" aria-hidden="true">{{ (a.name || a.email || '?').slice(0, 1) }}</span>
+              <span class="account-avatar" aria-hidden="true">{{ (a.name || a.email || a.phone || '?').slice(0, 1) }}</span>
               <div class="account-meta-text">
                 <strong>{{a.name}}</strong>
-                <p class="mono-text">{{a.email}}</p>
+                <p class="mono-text">
+                  {{
+                    [
+                      a.email,
+                      a.phone,
+                      a.wechat_bound ? `${t('settings.admin.wechatBadge')}${a.wechat_nickname ? ` · ${a.wechat_nickname}` : ''}` : '',
+                    ].filter(Boolean).join(' · ') || '-'
+                  }}
+                </p>
               </div>
             </div>
             <div class="account-role-col">
@@ -334,7 +359,7 @@ onUnmounted(() => { guard?.unregister(draft); mounted = false; controller?.abort
       <div v-if="grant" class="modal-body-stack">
         <div class="scope-notice-strip scope-notice-strip--subtle">
           <div class="grant-user-summary">
-            <span class="mono-text">{{ grant.email }}</span>
+            <span class="mono-text">{{ grant.email || grant.phone || (grant.wechat_bound ? (grant.wechat_nickname || t('settings.admin.wechatUserLabel')) : '-') }}</span>
             <span class="credit-pill tabular-num">{{ t('settings.admin.grantCurrentBalance', { balance: grant.credit_balance }) }}</span>
           </div>
         </div>

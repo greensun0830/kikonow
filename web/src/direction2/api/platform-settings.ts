@@ -1,5 +1,6 @@
 import { platformRequest, post } from './platform';
 import type { SiteSettings, SiteSettingsWrite } from './site';
+import type { LegalSettings, LegalSettingsWrite } from './legal';
 
 export interface MailSettingsFields {
   enabled: boolean;
@@ -17,6 +18,29 @@ export type MailSettings = MailSettingsFields & {
 };
 export type MailSettingsWrite = MailSettingsFields & { version: number; password?: string };
 
+export type SmsProvider = '' | 'aliyun' | 'tencent';
+export interface SmsSettingsFields {
+  enabled: boolean;
+  provider: SmsProvider;
+  sign_name: string;
+  template_code: string;
+  region: string;
+  sdk_app_id: string;
+  access_key_id: string;
+  template_include_ttl: boolean;
+}
+export type SmsSettings = SmsSettingsFields & {
+  version: number;
+  source: 'unset' | 'database';
+  secret_configured: boolean;
+};
+export type SmsSettingsWrite = SmsSettingsFields & {
+  version: number;
+  access_key_secret?: string;
+  test_phone?: string;
+  test_receipt?: string;
+};
+
 export interface GithubOAuthApp {
   provider: 'github';
   purpose: 'plugin';
@@ -28,6 +52,25 @@ export interface GithubOAuthApp {
   redirect_uri: string;
 }
 export interface GithubOAuthWrite {
+  expected_version: number;
+  enabled: boolean;
+  client_id?: string;
+  client_secret?: string;
+  clear_client_secret?: boolean;
+}
+
+export interface WechatOAuthApp {
+  provider: 'wechat';
+  purpose: 'auth';
+  version: number;
+  enabled: boolean;
+  client_id: string;
+  has_client_secret: boolean;
+  source: 'unset' | 'database';
+  redirect_uri: string;
+  callback_domain: string;
+}
+export interface WechatOAuthWrite {
   expected_version: number;
   enabled: boolean;
   client_id?: string;
@@ -78,8 +121,11 @@ export interface LandingPageSettingsWrite {
 }
 const landingPagePath = '/platform/landing-page-settings';
 const sitePath = '/platform/site-settings';
+const legalPath = '/platform/legal-settings';
 const mailPath = '/platform/mail-settings';
+const smsPath = '/platform/sms-settings';
 const githubPath = '/platform/oauth-apps/github';
+const wechatPath = '/platform/oauth-apps/wechat';
 const channelDownloadPath = '/platform/channel-download-settings';
 const bounded = (signal: AbortSignal) => AbortSignal.any([signal, AbortSignal.timeout(20_000)]);
 const update = <T>(path: string, data: unknown, signal: AbortSignal) =>
@@ -100,8 +146,14 @@ export const platformSettings = {
   saveMail: (data: MailSettingsWrite & { test_receipt?: string }, signal: AbortSignal) => update<MailSettings>(mailPath, data, signal),
   testMail: (data: MailSettingsWrite, signal: AbortSignal) =>
     platformRequest<{ok: true; test_receipt: string}>(mailPath + '/test', { ...post(data), signal: bounded(signal) }),
+  sms: (signal: AbortSignal) => platformRequest<SmsSettings>(smsPath, { signal: bounded(signal) }),
+  saveSms: (data: SmsSettingsWrite, signal: AbortSignal) => update<SmsSettings>(smsPath, data, signal),
+  testSms: (data: SmsSettingsWrite, signal: AbortSignal) =>
+    platformRequest<{ok: true; test_receipt: string}>(smsPath + '/test', { ...post(data), signal: bounded(signal) }),
   github: (signal: AbortSignal) => platformRequest<GithubOAuthApp>(githubPath, { signal: bounded(signal) }),
   saveGithub: (data: GithubOAuthWrite, signal: AbortSignal) => update<GithubOAuthApp>(githubPath, data, signal),
+  wechat: (signal: AbortSignal) => platformRequest<WechatOAuthApp>(wechatPath, { signal: bounded(signal) }),
+  saveWechat: (data: WechatOAuthWrite, signal: AbortSignal) => update<WechatOAuthApp>(wechatPath, data, signal),
   wechatDrafts: (signal: AbortSignal) => platformRequest<WechatDraftSettings>(wechatDraftPath, { signal: bounded(signal) }),
   mcpNetwork: (signal: AbortSignal) => platformRequest<MCPNetworkSettings>(mcpNetworkPath, { signal: bounded(signal) }),
   saveWechatDrafts: (data: { expected_version: number; egress_ip: string }, signal: AbortSignal) => update<WechatDraftSettings>(wechatDraftPath, data, signal),
@@ -113,6 +165,8 @@ export const platformSettings = {
   saveLandingPage: (data: LandingPageSettingsWrite, signal: AbortSignal) => update<LandingPageSettings>(landingPagePath, data, signal),
   site: (signal: AbortSignal) => platformRequest<SiteSettings>(sitePath, { signal: bounded(signal) }),
   saveSite: (data: SiteSettingsWrite, signal: AbortSignal) => update<SiteSettings>(sitePath, data, signal),
+  legal: (signal: AbortSignal) => platformRequest<LegalSettings>(legalPath, { signal: bounded(signal) }),
+  saveLegal: (data: LegalSettingsWrite, signal: AbortSignal) => update<LegalSettings>(legalPath, data, signal),
   channelDownloads: (signal: AbortSignal) => platformRequest<ChannelDownloadSettings>(channelDownloadPath, { signal: bounded(signal) }),
   saveChannelDownloads: (data: ChannelDownloadSettingsWrite, signal: AbortSignal) =>
     update<ChannelDownloadSettings>(channelDownloadPath, data, signal),

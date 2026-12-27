@@ -321,16 +321,32 @@ paths:
     $ref: ./modules/manager/conversations.yaml#/archive
   /api/v1/auth/email-codes:
     $ref: ./modules/platform/auth-email-codes.yaml
+  /api/v1/auth/sms-codes:
+    $ref: ./modules/platform/auth-sms-codes.yaml
   /api/v1/auth/sessions:
     $ref: ./modules/platform/auth-sessions.yaml
+  /api/v1/auth/sms-sessions:
+    $ref: ./modules/platform/auth-sms-sessions.yaml
   /api/v1/auth/registrations:
     $ref: ./modules/platform/auth-registrations.yaml
   /api/v1/auth/password-reset:
     $ref: ./modules/platform/auth-password-reset.yaml
   /api/v1/auth/session:
     $ref: ./modules/platform/auth-session.yaml
+  /api/v1/auth/wechat/start:
+    $ref: ./modules/platform/wechat-auth.yaml#/start
+  /api/v1/auth/wechat/complete:
+    $ref: ./modules/platform/wechat-auth.yaml#/complete
+  /api/v1/auth/callbacks/wechat:
+    $ref: ./modules/platform/wechat-auth.yaml#/callback
   /api/v1/me:
     $ref: ./modules/platform/me.yaml
+  /api/v1/me/wechat:
+    $ref: ./modules/platform/wechat-auth.yaml#/meWechat
+  /api/v1/me/email-codes:
+    $ref: ./modules/platform/wechat-auth.yaml#/meEmailCodes
+  /api/v1/me/email:
+    $ref: ./modules/platform/wechat-auth.yaml#/meEmail
   /api/v1/workspaces:
     $ref: ./modules/platform/workspaces.yaml
   /api/v1/workspaces/{workspace_id}:
@@ -375,10 +391,18 @@ paths:
     $ref: ./modules/platform/site-settings.yaml#/public
   /api/v1/platform/site-settings:
     $ref: ./modules/platform/site-settings.yaml#/settings
+  /api/v1/legal/documents/{slug}:
+    $ref: ./modules/platform/legal-settings.yaml#/publicDocument
+  /api/v1/platform/legal-settings:
+    $ref: ./modules/platform/legal-settings.yaml#/settings
   /api/v1/platform/mail-settings:
     $ref: ./modules/platform/mail-settings.yaml#/settings
   /api/v1/platform/mail-settings/test:
     $ref: ./modules/platform/mail-settings.yaml#/test
+  /api/v1/platform/sms-settings:
+    $ref: ./modules/platform/sms-settings.yaml#/settings
+  /api/v1/platform/sms-settings/test:
+    $ref: ./modules/platform/sms-settings.yaml#/test
   /api/v1/platform/timezone-settings:
     $ref: ./modules/platform/timezone-settings.yaml#/settings
   /api/v1/platform/developer-mode-settings:
@@ -387,6 +411,8 @@ paths:
     $ref: ./modules/platform/channel-download-settings.yaml#/settings
   /api/v1/platform/oauth-apps/github:
     $ref: ./modules/platform/github-oauth-app.yaml#/settings
+  /api/v1/platform/oauth-apps/wechat:
+    $ref: ./modules/platform/wechat-login-app.yaml#/settings
   /api/v1/workspaces/{workspace_id}/model-profiles:
     $ref: ./modules/platform/model-profiles.yaml
   /api/v1/workspaces/{workspace_id}/model-profiles/local-codex/discover:
@@ -541,8 +567,10 @@ components:
           format: uuid
         email:
           type: string
-          format: email
           maxLength: 254
+        phone:
+          type: string
+          pattern: '^\+861[3-9][0-9]{9}$'
         name:
           type: string
           minLength: 1
@@ -557,6 +585,19 @@ components:
           format: date-time
         email_verified:
           type: boolean
+        phone_verified:
+          type: boolean
+        has_password:
+          type: boolean
+        wechat_bound:
+          type: boolean
+        wechat_nickname:
+          type: string
+        wechat_avatar_url:
+          type: string
+        wechat_bound_at:
+          type: string
+          format: date-time
       required:
       - id
       - email
@@ -602,8 +643,10 @@ components:
           type: string
         email:
           type: string
-          format: email
           maxLength: 254
+        phone:
+          type: string
+          maxLength: 32
         role:
           type: string
           enum:
@@ -667,7 +710,6 @@ components:
           format: date-time
         contact_email:
           type: string
-          format: email
           maxLength: 254
         link:
           type: string
@@ -699,7 +741,6 @@ components:
           type: string
         contact_email:
           type: string
-          format: email
           maxLength: 254
         email_masked:
           type: string

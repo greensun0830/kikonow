@@ -1,29 +1,42 @@
 <script setup lang="ts">
 import { ref, reactive, computed, nextTick, onMounted, onUnmounted } from 'vue';
 import {
-  NTabs, NTabPane, NForm, NFormItem, NInput, NButton, NAlert, NModal, NDivider,
+  NTabs, NTabPane, NForm, NFormItem, NInput, NButton, NAlert, NModal, NDivider, NCheckbox,
   useMessage, type FormInst, type FormItemInst, type FormRules
 } from 'naive-ui';
 import { authApi } from '../api';
-import { realPlatform, validPlatformPassword, platformAuth, type AuthConfig, type PasswordVerificationReceipt } from '../api/platform';
+import {
+  realPlatform,
+  validPlatformPassword,
+  platformAuth,
+  readPendingWechatAttempt,
+  clearPendingWechatAttempt,
+  type AuthConfig,
+  type PasswordVerificationReceipt,
+} from '../api/platform';
 import { D2ApiError, setAuthToken } from '../api/client';
 import type { AuthSessionResponse } from '../types';
 import LanguageSwitcher from '../components/LanguageSwitcher.vue';
 import SiteContactModal from '../components/SiteContactModal.vue';
+import LegalDocumentModal from '../components/LegalDocumentModal.vue';
+import WechatQrPanel from '../components/WechatQrPanel.vue';
 import {
   ICP_FILING_URL,
+  footerLegalDocuments,
   hasSiteCompanyInfo,
   hasSiteContactInfo,
   hasSiteFilingInfo,
   isSafeSiteLink,
   loadSiteInfo,
   publicSecurityFilingUrl,
+  registerConsentDocuments,
   siteInfo,
 } from '../api/site';
+import { legalDocumentPath, localizedLegalTitle } from '../api/legal';
 import { storePasswordCredential } from '../utils/password-credential';
 import { useI18n } from '../i18n';
 
-const { t, isZh, docsUrl, blogUrl } = useI18n();
+const { t, locale, isZh, listSeparator, docsUrl, blogUrl } = useI18n();
 
 const props = defineProps<{
   initialTab?: 'login' | 'register' | undefined;
@@ -46,26 +59,43 @@ const emit = defineEmits<{
 const message = useMessage();
 const isDevMode = import.meta.env.DEV && !realPlatform;
 
-const activeTab = ref<'login' | 'register'>(props.initialTab === 'register' ? 'register' : 'login');
+const activeTab = ref<'login' | 'register' | 'wechat'>(props.initialTab === 'register' ? 'register' : 'login');
 let userChangedTab = false;
-const loginMethod = ref<'password' | 'code' | 'forgot'>(props.initialMethod || 'password');
+let userChangedLoginMethod = false;
+let userChangedRegisterMethod = false;
+const loginMethod = ref<'sms' | 'password' | 'code' | 'forgot'>(props.initialMethod || 'password');
+const registerMethod = ref<'sms' | 'email'>('email');
 
 const authConfig = ref<AuthConfig | null>(null);
 const configLoading = ref(realPlatform);
+const smsEnabled = computed(() => realPlatform && authConfig.value?.sms_code_enabled === true);
+const wechatEnabled = computed(() => realPlatform && authConfig.value?.wechat_login_enabled === true);
 const registrationNeedsCode = computed(() => !realPlatform || (authConfig.value?.registration_verification_required === true || (props.preferCodeRegistration === true && authConfig.value?.email_code_enabled === true)));
-const registrationAvailable = computed(() => !realPlatform || (registrationNeedsCode.value ? authConfig.value?.email_code_enabled === true : authConfig.value?.password_registration_enabled === true));
+const emailRegistrationAvailable = computed(() => !realPlatform || (registrationNeedsCode.value ? authConfig.value?.email_code_enabled === true : authConfig.value?.password_registration_enabled === true));
+const registrationAvailable = computed(() => emailRegistrationAvailable.value || smsEnabled.value || wechatEnabled.value);
 const initialAdminSetup = computed(() => realPlatform && authConfig.value?.initial_admin_setup === true);
 const codeEnabled = computed(() => !realPlatform || authConfig.value?.email_code_enabled === true);
+const wechatAgreementsAccepted = ref(false);
+const isProcessingWechatCallback = ref(false);
+const pendingWechatFallbackAttempt = ref<{ attemptId: string; attemptSecret: string } | null>(null);
 async function loadAuthConfig() {
   if (!realPlatform) return;
   configLoading.value = true;
   try {
     authConfig.value = await platformAuth.getConfig();
+    if (authConfig.value.sms_code_enabled === true) {
+      if (!props.initialMethod && !props.initialEmail && !props.preferCodeRegistration && !userChangedLoginMethod) {
+        loginMethod.value = 'sms';
+      }
+      if ((!props.preferCodeRegistration && !props.initialEmail && !userChangedRegisterMethod) || !emailRegistrationAvailable.value) {
+        registerMethod.value = 'sms';
+      }
+    }
     if (authConfig.value.initial_admin_setup === true && !props.initialTab && !props.initialMethod && !userChangedTab && registrationAvailable.value) {
-      activeTab.value = 'register';
+      activeTab.value = (emailRegistrationAvailable.value || smsEnabled.value) ? 'register' : 'wechat';
     }
     if (loginMethod.value === 'forgot' && !authConfig.value.email_code_enabled) {
-      loginMethod.value = 'password'; authError.value = t('shell.auth.error.emailCodeDisabled');
+      loginMethod.value = authConfig.value.sms_code_enabled === true ? 'sms' : 'password'; authError.value = t('shell.auth.error.emailCodeDisabled');
     }
   }
   catch (e) { authError.value = e instanceof Error ? e.message : t('shell.auth.error.configLoadFailed'); }
@@ -100,6 +130,15 @@ const loginCodeModel = reactive({
   code: ''
 });
 
+// SMS login / auto-register form
+const smsFormRef = ref<FormInst | null>(null);
+const smsRegisterFormRef = ref<FormInst | null>(null);
+const smsModel = reactive({
+  phone: '',
+  code: '',
+  agreementsAccepted: false,
+});
+
 // Forgot / Reset Password form
 const forgotFormRef = ref<FormInst | null>(null);
 const forgotModel = reactive({
@@ -116,17 +155,20 @@ const registerModel = reactive({
   name: '',
   email: '',
   code: '',
-  password: ''
+  password: '',
+  agreementsAccepted: false,
 });
 
 // Verification code countdown, resend tracking & local debug hint
-const sendingPurpose = ref<'register' | 'login' | 'reset_password' | null>(null);
+const sendingPurpose = ref<'register' | 'login' | 'reset_password' | 'sms' | null>(null);
 const registerCountdown = ref(0);
 const loginCountdown = ref(0);
 const forgotCountdown = ref(0);
+const smsCountdown = ref(0);
 const hasSentRegisterCode = ref(false);
 const hasSentLoginCode = ref(false);
 const hasSentForgotCode = ref(false);
+const hasSentSmsCode = ref(false);
 const registerDebugCode = ref('');
 const loginDebugCode = ref('');
 const forgotDebugCode = ref('');
@@ -136,6 +178,12 @@ let countdownTimer: ReturnType<typeof setInterval> | null = null;
 const showMockGoogleModal = ref(false);
 const isConfirmingMockGoogle = ref(false);
 const showSiteContactModal = ref(false);
+const legalModalOpen = ref(false);
+const legalModalSlug = ref('');
+function openLegalModal(slug: string) {
+  legalModalSlug.value = slug;
+  legalModalOpen.value = true;
+}
 const pendingGoogleState = ref('');
 const pendingGoogleRedirectUri = ref('');
 const mockGoogleFormRef = ref<FormInst | null>(null);
@@ -150,13 +198,23 @@ function isValidEmail(val: string): boolean {
   return val.trim().length <= 254 && EMAIL_REGEX.test(val.trim());
 }
 
-function startCountdown(purpose: 'register' | 'login' | 'reset_password' | 'verify_login', seconds = 1, markSent = true) {
+function isValidChinaPhone(raw: string): boolean {
+  let digits = raw.trim().replace(/[\s-]+/g, '');
+  if (digits.startsWith('+86')) digits = digits.slice(3);
+  else if (digits.length === 13 && digits.startsWith('86')) digits = digits.slice(2);
+  return /^1[3-9]\d{9}$/.test(digits);
+}
+
+function startCountdown(purpose: 'register' | 'login' | 'reset_password' | 'verify_login' | 'sms', seconds = 1, markSent = true) {
   if (purpose === 'register') {
     registerCountdown.value = seconds;
     if (markSent) hasSentRegisterCode.value = true;
   } else if (purpose === 'login') {
     loginCountdown.value = seconds;
     if (markSent) hasSentLoginCode.value = true;
+  } else if (purpose === 'sms') {
+    smsCountdown.value = seconds;
+    if (markSent) hasSentSmsCode.value = true;
   } else if (purpose === 'verify_login') {
     passwordVerificationCountdown.value = seconds;
   } else {
@@ -167,11 +225,13 @@ function startCountdown(purpose: 'register' | 'login' | 'reset_password' | 'veri
     countdownTimer = setInterval(() => {
       if (registerCountdown.value > 0) registerCountdown.value -= 1;
       if (loginCountdown.value > 0) loginCountdown.value -= 1;
+      if (smsCountdown.value > 0) smsCountdown.value -= 1;
       if (passwordVerificationCountdown.value > 0) passwordVerificationCountdown.value -= 1;
       if (forgotCountdown.value > 0) forgotCountdown.value -= 1;
       if (
         registerCountdown.value <= 0 &&
         loginCountdown.value <= 0 &&
+        smsCountdown.value <= 0 &&
         forgotCountdown.value <= 0 &&
         passwordVerificationCountdown.value <= 0 &&
         countdownTimer
@@ -185,7 +245,7 @@ function startCountdown(purpose: 'register' | 'login' | 'reset_password' | 'veri
 
 function codeRetryDelay(err: unknown): number {
   if (!(err instanceof D2ApiError)) return 1; // No response: the server will check the previous send on retry.
-  if (['resend_too_soon', 'email_delivery_failed'].includes(err.code)) return err.retryAfterSeconds ?? 1;
+  if (['resend_too_soon', 'email_delivery_failed', 'sms_delivery_failed'].includes(err.code)) return err.retryAfterSeconds ?? 1;
   return err.code === 'INVALID_JSON_RESPONSE' || err.status >= 500 ? 1 : 0;
 }
 
@@ -219,6 +279,25 @@ const loginCodeRules = computed<FormRules>(() => ({
   ],
   code: [
     { required: true, message: t('shell.auth.validation.codeRequired'), trigger: ['blur', 'input'] },
+    {
+      validator: (_rule, val: string) => /^\d{6}$/.test((val || '').trim()),
+      message: t('shell.auth.validation.codeDigits'),
+      trigger: 'blur'
+    }
+  ]
+}));
+
+const smsRules = computed<FormRules>(() => ({
+  phone: [
+    { required: true, message: t('shell.auth.validation.phoneRequired'), trigger: ['blur', 'input'] },
+    {
+      validator: (_rule, val: string) => isValidChinaPhone(val || ''),
+      message: t('shell.auth.validation.phoneInvalid'),
+      trigger: 'blur'
+    }
+  ],
+  code: [
+    { required: true, message: t('shell.auth.validation.smsCodeRequired'), trigger: ['blur', 'input'] },
     {
       validator: (_rule, val: string) => /^\d{6}$/.test((val || '').trim()),
       message: t('shell.auth.validation.codeDigits'),
@@ -318,13 +397,115 @@ function handleTabChange(val: string | number) {
   if (isBusy.value) return;
   userChangedTab = true;
   clearPasswordVerification();
-  activeTab.value = val === 'register' ? 'register' : 'login';
+  if (val === 'wechat' && wechatEnabled.value) {
+    activeTab.value = 'wechat';
+  } else {
+    activeTab.value = val === 'register' ? 'register' : 'login';
+  }
   authError.value = '';
   authSuccess.value = '';
 }
 
-function switchLoginMethod(method: 'password' | 'code' | 'forgot') {
-  if (isBusy.value || (method !== 'password' && !codeEnabled.value)) return;
+function switchToWechat() {
+  if (isBusy.value || !wechatEnabled.value) return;
+  userChangedTab = true;
+  clearPasswordVerification();
+  activeTab.value = 'wechat';
+  authError.value = '';
+  authSuccess.value = '';
+}
+
+function handleWechatAuthenticated(session: AuthSessionResponse, isNewUser: boolean) {
+  clearPendingWechatAttempt();
+  pendingWechatFallbackAttempt.value = null;
+  if (isNewUser) {
+    message.success(session.user.isPlatformAdmin ? t('shell.auth.success.wechatRegisteredAdmin') : t('shell.auth.success.wechatRegistered'));
+    completeSession(session, 'registration');
+  } else {
+    message.success(t('shell.auth.success.wechatSignedIn', { name: session.user.name }));
+    completeSession(session);
+  }
+}
+
+function handleWechatAgreementsRequired() {
+  void loadSiteInfo(true);
+  authError.value = t('shell.auth.validation.agreementsRequired');
+}
+
+function cleanWechatParamsFromUrl() {
+  if (typeof window === 'undefined') return;
+  const url = new URL(window.location.href);
+  let changed = false;
+  for (const paramKey of ['wechat_attempt', 'wechat_ok', 'wechat_error']) {
+    if (url.searchParams.has(paramKey)) {
+      url.searchParams.delete(paramKey);
+      changed = true;
+    }
+  }
+  if (changed) {
+    window.history.replaceState(null, '', `${url.pathname}${url.search}${url.hash}`);
+  }
+}
+
+async function completePendingWechatFallback(agreementsAccepted = false) {
+  const pending = pendingWechatFallbackAttempt.value;
+  if (!pending) return;
+  isProcessingWechatCallback.value = true;
+  authError.value = '';
+  try {
+    const res = await platformAuth.completeWechatAuth({
+      attempt_id: pending.attemptId,
+      attempt_secret: pending.attemptSecret,
+      ...(agreementsAccepted ? { agreements_accepted: true } : {}),
+    });
+    if (res.status === 'completed' && res.purpose === 'login') {
+      handleWechatAuthenticated(res.session, res.is_new_user);
+    } else {
+      pendingWechatFallbackAttempt.value = null;
+      clearPendingWechatAttempt();
+      authError.value = t('shell.auth.wechat.errorSessionMissing');
+    }
+  } catch (err) {
+    if (err instanceof D2ApiError && err.code === 'agreements_acceptance_required') {
+      void loadSiteInfo(true);
+      authError.value = t('shell.auth.validation.agreementsRequired');
+      activeTab.value = 'wechat';
+      return;
+    }
+    pendingWechatFallbackAttempt.value = null;
+    clearPendingWechatAttempt();
+    authError.value = err instanceof Error ? err.message : t('shell.auth.wechat.errorCompleteFailed');
+  } finally {
+    isProcessingWechatCallback.value = false;
+  }
+}
+
+async function checkAndConsumeWechatCallbackOnMount() {
+  if (!realPlatform || typeof window === 'undefined') return;
+  const params = new URLSearchParams(window.location.search);
+  const attemptId = params.get('wechat_attempt') || '';
+  const wechatError = params.get('wechat_error') || '';
+  if (!attemptId && !wechatError) return;
+  cleanWechatParamsFromUrl();
+  if (wechatError) {
+    clearPendingWechatAttempt();
+    authError.value = t('shell.auth.wechat.errorCancelled');
+    return;
+  }
+  const secret = readPendingWechatAttempt(attemptId);
+  if (!secret) {
+    authError.value = t('shell.auth.wechat.errorSessionMissing');
+    return;
+  }
+  pendingWechatFallbackAttempt.value = { attemptId, attemptSecret: secret };
+  await completePendingWechatFallback(false);
+}
+
+function switchLoginMethod(method: 'sms' | 'password' | 'code' | 'forgot') {
+  if (isBusy.value) return;
+  if (method === 'sms' && !smsEnabled.value) return;
+  if ((method === 'code' || method === 'forgot') && !codeEnabled.value) return;
+  userChangedLoginMethod = true;
   clearPasswordVerification();
   if (method === 'forgot' && !forgotModel.email.trim() && loginPasswordModel.email.trim()) {
     forgotModel.email = loginPasswordModel.email.trim();
@@ -336,6 +517,16 @@ function switchLoginMethod(method: 'password' | 'code' | 'forgot') {
   if (method !== 'password') {
     authSuccess.value = '';
   }
+}
+
+function switchRegisterMethod(method: 'sms' | 'email') {
+  if (isBusy.value) return;
+  if (method === 'sms' && !smsEnabled.value) return;
+  if (method === 'email' && !emailRegistrationAvailable.value) return;
+  userChangedRegisterMethod = true;
+  registerMethod.value = method;
+  authError.value = '';
+  authSuccess.value = '';
 }
 
 function completeSession(session: AuthSessionResponse, entry?: 'registration') {
@@ -445,6 +636,73 @@ async function handleEmailPasswordLogin(resend = false) {
   }
 }
 
+async function handleSendSmsCode() {
+  if (!smsEnabled.value) return;
+  const phone = smsModel.phone.trim();
+  if (!phone || !isValidChinaPhone(phone)) {
+    authError.value = t('shell.auth.error.phoneBeforeCode');
+    return;
+  }
+  if (sendingPurpose.value !== null || smsCountdown.value > 0) return;
+
+  authError.value = '';
+  authSuccess.value = '';
+  sendingPurpose.value = 'sms';
+  try {
+    const res = await platformAuth.sendSmsCode({ phone });
+    startCountdown('sms', res.resendAfterSeconds ?? 60);
+    message.success(t('shell.auth.success.smsCodeSent', { minutes: Math.max(1, Math.floor((res.expiresInSeconds || 300) / 60)) }));
+  } catch (err) {
+    const retry = codeRetryDelay(err);
+    if (retry > 0) startCountdown('sms', retry, false);
+    authError.value = err instanceof Error ? err.message : t('shell.auth.error.sendCodeFailed');
+  } finally {
+    sendingPurpose.value = null;
+  }
+}
+
+async function handleSmsAuthenticate(mode: 'login' | 'register') {
+  if (isBusy.value || !smsEnabled.value) return;
+  authError.value = '';
+  authSuccess.value = '';
+  const formRef = mode === 'register' ? smsRegisterFormRef.value : smsFormRef.value;
+  try {
+    await formRef?.validate();
+  } catch {
+    return;
+  }
+  const needsAgreementConsent = realPlatform && registerConsentDocuments.value.length > 0;
+  if (mode === 'register' && needsAgreementConsent && !smsModel.agreementsAccepted) {
+    authError.value = t('shell.auth.validation.agreementsRequired');
+    return;
+  }
+  isSubmitting.value = true;
+  try {
+    const { session, created } = await platformAuth.authenticateWithSms({
+      phone: smsModel.phone.trim(),
+      code: smsModel.code.trim(),
+      ...(props.referralCode ? { referral_code: props.referralCode } : {}),
+      ...(smsModel.agreementsAccepted ? { agreements_accepted: true } : {}),
+    });
+    if (created) {
+      message.success(session.user.isPlatformAdmin ? t('shell.auth.success.registeredAdmin') : t('shell.auth.success.registered'));
+      completeSession(session, 'registration');
+    } else {
+      message.success(t('shell.auth.success.welcomeBack', { name: session.user.name }));
+      completeSession(session);
+    }
+  } catch (err) {
+    if (err instanceof D2ApiError && err.code === 'agreements_acceptance_required') {
+      void loadSiteInfo(true);
+      authError.value = t('shell.auth.validation.agreementsRequired');
+    } else {
+      authError.value = err instanceof Error ? err.message : t('shell.auth.error.smsLoginFailed');
+    }
+  } finally {
+    isSubmitting.value = false;
+  }
+}
+
 async function handleEmailCodeLogin() {
   if (isBusy.value) return;
   authError.value = '';
@@ -519,6 +777,11 @@ async function handleRegister() {
   } catch {
     return;
   }
+  const needsAgreementConsent = realPlatform && registerConsentDocuments.value.length > 0;
+  if (needsAgreementConsent && !registerModel.agreementsAccepted) {
+    authError.value = t('shell.auth.validation.agreementsRequired');
+    return;
+  }
   isSubmitting.value = true;
   try {
     const submittedName = registerModel.name.trim();
@@ -528,7 +791,7 @@ async function handleRegister() {
       name: submittedName,
       email: submittedEmail,
       code: registerModel.code.trim(),
-      ...(realPlatform ? { method: registrationNeedsCode.value ? 'code' as const : 'password' as const, ...(props.referralCode ? { referral_code: props.referralCode } : {}) } : {}),
+      ...(realPlatform ? { method: registrationNeedsCode.value ? 'code' as const : 'password' as const, ...(props.referralCode ? { referral_code: props.referralCode } : {}), ...(needsAgreementConsent ? { agreements_accepted: true } : {}) } : {}),
       password: submittedPassword
     });
     if (submittedPassword) {
@@ -537,7 +800,12 @@ async function handleRegister() {
     message.success(realPlatform && session.user.isPlatformAdmin ? t('shell.auth.success.registeredAdmin') : t('shell.auth.success.registered'));
     completeSession(session, 'registration');
   } catch (err) {
-    authError.value = err instanceof Error ? err.message : t('shell.auth.error.registerFailed');
+    if (err instanceof D2ApiError && err.code === 'agreements_acceptance_required') {
+      void loadSiteInfo(true);
+      authError.value = t('shell.auth.validation.agreementsRequired');
+    } else {
+      authError.value = err instanceof Error ? err.message : t('shell.auth.error.registerFailed');
+    }
   } finally {
     isSubmitting.value = false;
   }
@@ -657,9 +925,10 @@ async function checkAndConsumeOAuthCallbackOnMount() {
 
 onMounted(() => {
   void loadAuthConfig();
+  void loadSiteInfo();
   if (!props.modal) {
-    void loadSiteInfo();
     checkAndConsumeOAuthCallbackOnMount();
+    void checkAndConsumeWechatCallbackOnMount();
   }
 });
 
@@ -698,15 +967,31 @@ onUnmounted(() => {
           </button>
         </div>
         <h1 class="auth-title">
-          {{ activeTab === 'register' ? (initialAdminSetup ? t('shell.auth.title.adminSetup') : t('shell.auth.title.register')) : (loginMethod === 'forgot' ? t('shell.auth.title.forgot') : t('shell.auth.title.login')) }}
+          {{
+            activeTab === 'wechat'
+              ? t('shell.auth.title.wechat')
+              : activeTab === 'register'
+                ? (initialAdminSetup ? t('shell.auth.title.adminSetup') : t('shell.auth.title.register'))
+                : (loginMethod === 'forgot' ? t('shell.auth.title.forgot') : t('shell.auth.title.login'))
+          }}
         </h1>
         <p class="auth-subtitle">
           {{
-            activeTab === 'register'
-              ? (initialAdminSetup ? t('shell.auth.subtitle.adminSetup') : t('shell.auth.subtitle.register'))
-              : loginMethod === 'forgot'
-                ? t('shell.auth.subtitle.forgot')
-                : (realPlatform ? (codeEnabled ? t('shell.auth.subtitle.loginCodeOrPassword') : t('shell.auth.subtitle.loginPasswordOnly')) : t('shell.auth.subtitle.loginDemo'))
+            activeTab === 'wechat'
+              ? t('shell.auth.subtitle.wechat')
+              : activeTab === 'register'
+                ? (initialAdminSetup ? t('shell.auth.subtitle.adminSetup') : (registerMethod === 'sms' && smsEnabled ? t('shell.auth.subtitle.registerSms') : t('shell.auth.subtitle.register')))
+                : loginMethod === 'forgot'
+                  ? t('shell.auth.subtitle.forgot')
+                  : (realPlatform
+                    ? (smsEnabled && wechatEnabled
+                      ? t('shell.auth.subtitle.loginWithSmsAndWechat')
+                      : smsEnabled
+                        ? t('shell.auth.subtitle.loginWithSms')
+                        : wechatEnabled
+                          ? t('shell.auth.subtitle.loginWithWechat')
+                          : (codeEnabled ? t('shell.auth.subtitle.loginCodeOrPassword') : t('shell.auth.subtitle.loginPasswordOnly')))
+                    : t('shell.auth.subtitle.loginDemo'))
           }}
         </p>
         <p v-if="modal && contextHint" class="auth-context-hint" data-testid="home-auth-context-hint">
@@ -715,8 +1000,8 @@ onUnmounted(() => {
         </p>
       </div>
 
-      <NAlert v-if="isProcessingOAuthCallback" type="info" :show-icon="true" class="auth-alert">
-        {{ t('shell.auth.alert.oauthChecking') }}
+      <NAlert v-if="isProcessingOAuthCallback || isProcessingWechatCallback" type="info" :show-icon="true" class="auth-alert">
+        {{ isProcessingWechatCallback ? t('shell.auth.wechat.checkingCallback') : t('shell.auth.alert.oauthChecking') }}
       </NAlert>
 
       <NAlert v-else-if="authError" type="error" :show-icon="true" closable class="auth-alert" @close="authError = ''">
@@ -741,7 +1026,98 @@ onUnmounted(() => {
       >
         <NTabPane name="login" :tab="t('shell.auth.tab.login')">
           <NForm
-            v-if="loginMethod === 'password'"
+            v-if="loginMethod === 'sms' && smsEnabled"
+            id="kiko-sms-login-form"
+            ref="smsFormRef"
+            name="sms-login"
+            method="post"
+            action="/login"
+            :model="smsModel"
+            :rules="smsRules"
+            label-placement="top"
+            :show-require-mark="false"
+            class="auth-form"
+            @submit.prevent="handleSmsAuthenticate('login')"
+          >
+            <NFormItem :label="t('shell.auth.field.phone')" path="phone">
+              <NInput
+                v-model:value="smsModel.phone"
+                :readonly="isBusy"
+                :placeholder="t('shell.auth.placeholder.phone')"
+                size="large"
+                maxlength="20"
+                :input-props="{ id: 'kiko-sms-phone', name: 'tel', type: 'tel', inputmode: 'tel', autocomplete: 'tel-national' }"
+              >
+                <template #prefix>
+                  <span class="sms-phone-prefix">+86</span>
+                </template>
+              </NInput>
+            </NFormItem>
+
+            <NFormItem :label="t('shell.auth.field.smsCode')" path="code">
+              <div class="verify-code-row">
+                <NInput
+                  v-model:value="smsModel.code"
+                  :readonly="isBusy"
+                  :placeholder="t('shell.auth.placeholder.codeShort')"
+                  size="large"
+                  maxlength="6"
+                  class="verify-code-input"
+                  :input-props="{ id: 'kiko-sms-otp', name: 'one-time-code', inputmode: 'numeric', autocomplete: 'one-time-code' }"
+                />
+                <NButton
+                  size="large"
+                  attr-type="button"
+                  class="send-code-btn"
+                  :loading="sendingPurpose === 'sms'"
+                  :disabled="!isValidChinaPhone(smsModel.phone) || smsCountdown > 0 || sendingPurpose !== null || isBusy"
+                  @click="handleSendSmsCode"
+                >
+                  {{ sendButtonLabel(smsCountdown, hasSentSmsCode) }}
+                </NButton>
+              </div>
+            </NFormItem>
+
+            <p class="auth-sms-hint">{{ t('shell.auth.sms.autoRegisterHint') }}</p>
+
+            <div v-if="realPlatform && registerConsentDocuments.length > 0" class="auth-legal-consent" data-testid="auth-sms-legal-consent">
+              <NCheckbox
+                v-model:checked="smsModel.agreementsAccepted"
+                :disabled="isBusy"
+                data-testid="auth-sms-legal-consent-checkbox"
+              >
+                <span class="auth-legal-consent-text">{{ t('shell.auth.legal.agreePrefix') }}<template v-for="(doc, idx) in registerConsentDocuments" :key="doc.slug"><span v-if="idx > 0" class="auth-legal-sep">{{ idx === registerConsentDocuments.length - 1 ? t('shell.auth.legal.conjunction') : listSeparator() }}</span><button
+                    type="button"
+                    class="auth-legal-doc-btn"
+                    :data-testid="`auth-sms-legal-doc-${doc.slug}`"
+                    @click.stop.prevent="openLegalModal(doc.slug)"
+                  >{{ t('shell.auth.legal.docQuote', { title: localizedLegalTitle(doc, locale) }) }}</button></template></span>
+              </NCheckbox>
+            </div>
+
+            <div class="auth-method-row">
+              <button type="button" class="auth-link-btn" @click="switchLoginMethod('password')">
+                {{ t('shell.auth.link.usePasswordLogin') }}
+              </button>
+              <button v-if="codeEnabled" type="button" class="auth-link-btn" @click="switchLoginMethod('code')">
+                {{ t('shell.auth.link.useCodeLogin') }}
+              </button>
+            </div>
+
+            <NButton
+              type="primary"
+              attr-type="submit"
+              size="large"
+              block
+              :loading="isBusy"
+              :disabled="isProcessingOAuthCallback || configLoading || (realPlatform && !authConfig)"
+            >
+              {{ busy ? t('home.authModal.completing') : t('shell.auth.submit.smsAuth') }}
+            </NButton>
+          </NForm>
+
+          <NForm
+            v-else-if="loginMethod === 'password'"
             id="kiko-login-form"
             ref="loginPasswordFormRef"
             name="login"
@@ -804,6 +1180,9 @@ onUnmounted(() => {
             <div class="auth-method-row">
               <button v-if="passwordVerification" type="button" class="auth-link-btn" :disabled="isBusy" @click="clearPasswordVerification(); authError = ''">
                 {{ t('shell.auth.link.editCredentials') }}
+              </button>
+              <button v-if="smsEnabled && !passwordVerification" type="button" class="auth-link-btn" @click="switchLoginMethod('sms')">
+                {{ t('shell.auth.link.useSmsLogin') }}
               </button>
               <button v-if="codeEnabled && !passwordVerification" type="button" class="auth-link-btn" @click="switchLoginMethod('code')">
                 {{ t('shell.auth.link.useCodeLogin') }}
@@ -881,6 +1260,9 @@ onUnmounted(() => {
             </NAlert>
 
             <div class="auth-method-row">
+              <button v-if="smsEnabled" type="button" class="auth-link-btn" @click="switchLoginMethod('sms')">
+                {{ t('shell.auth.link.useSmsLogin') }}
+              </button>
               <button type="button" class="auth-link-btn" @click="switchLoginMethod('password')">
                 {{ t('shell.auth.link.backToPassword') }}
               </button>
@@ -1004,6 +1386,95 @@ onUnmounted(() => {
 
         <NTabPane name="register" :tab="t('shell.auth.tab.register')">
           <NForm
+            v-if="registerMethod === 'sms' && smsEnabled"
+            id="kiko-sms-register-form"
+            ref="smsRegisterFormRef"
+            name="sms-register"
+            method="post"
+            action="/register"
+            :model="smsModel"
+            :rules="smsRules"
+            label-placement="top"
+            :show-require-mark="false"
+            class="auth-form"
+            @submit.prevent="handleSmsAuthenticate('register')"
+          >
+            <NFormItem :label="t('shell.auth.field.phone')" path="phone">
+              <NInput
+                v-model:value="smsModel.phone"
+                :readonly="isBusy"
+                :placeholder="t('shell.auth.placeholder.phone')"
+                size="large"
+                maxlength="20"
+                :input-props="{ id: 'kiko-sms-register-phone', name: 'tel', type: 'tel', inputmode: 'tel', autocomplete: 'tel-national' }"
+              >
+                <template #prefix>
+                  <span class="sms-phone-prefix">+86</span>
+                </template>
+              </NInput>
+            </NFormItem>
+
+            <NFormItem :label="t('shell.auth.field.smsCode')" path="code">
+              <div class="verify-code-row">
+                <NInput
+                  v-model:value="smsModel.code"
+                  :readonly="isBusy"
+                  :placeholder="t('shell.auth.placeholder.codeShort')"
+                  size="large"
+                  maxlength="6"
+                  class="verify-code-input"
+                  :input-props="{ id: 'kiko-sms-register-otp', name: 'one-time-code', inputmode: 'numeric', autocomplete: 'one-time-code' }"
+                />
+                <NButton
+                  size="large"
+                  attr-type="button"
+                  class="send-code-btn"
+                  :loading="sendingPurpose === 'sms'"
+                  :disabled="!isValidChinaPhone(smsModel.phone) || smsCountdown > 0 || sendingPurpose !== null || isBusy"
+                  @click="handleSendSmsCode"
+                >
+                  {{ sendButtonLabel(smsCountdown, hasSentSmsCode) }}
+                </NButton>
+              </div>
+            </NFormItem>
+
+            <p class="auth-sms-hint">{{ t('shell.auth.sms.autoRegisterHint') }}</p>
+
+            <div v-if="realPlatform && registerConsentDocuments.length > 0" class="auth-legal-consent" data-testid="auth-legal-consent">
+              <NCheckbox
+                v-model:checked="smsModel.agreementsAccepted"
+                :disabled="isBusy"
+                data-testid="auth-legal-consent-checkbox"
+              >
+                <span class="auth-legal-consent-text">{{ t('shell.auth.legal.agreePrefix') }}<template v-for="(doc, idx) in registerConsentDocuments" :key="doc.slug"><span v-if="idx > 0" class="auth-legal-sep">{{ idx === registerConsentDocuments.length - 1 ? t('shell.auth.legal.conjunction') : listSeparator() }}</span><button
+                    type="button"
+                    class="auth-legal-doc-btn"
+                    :data-testid="`auth-legal-doc-${doc.slug}`"
+                    @click.stop.prevent="openLegalModal(doc.slug)"
+                  >{{ t('shell.auth.legal.docQuote', { title: localizedLegalTitle(doc, locale) }) }}</button></template></span>
+              </NCheckbox>
+            </div>
+
+            <div v-if="emailRegistrationAvailable" class="auth-method-row">
+              <button type="button" class="auth-link-btn" @click="switchRegisterMethod('email')">
+                {{ t('shell.auth.link.useEmailRegister') }}
+              </button>
+            </div>
+
+            <NButton
+              type="primary"
+              attr-type="submit"
+              size="large"
+              block
+              :loading="isBusy"
+              :disabled="isProcessingOAuthCallback || configLoading || (realPlatform && !authConfig)"
+            >
+              {{ busy ? t('home.authModal.completing') : t('shell.auth.submit.smsRegister') }}
+            </NButton>
+          </NForm>
+
+          <NForm
+            v-else
             id="kiko-register-form"
             ref="registerFormRef"
             name="register"
@@ -1079,25 +1550,114 @@ onUnmounted(() => {
               />
             </NFormItem>
 
+            <div v-if="realPlatform && registerConsentDocuments.length > 0" class="auth-legal-consent" data-testid="auth-legal-consent">
+              <NCheckbox
+                v-model:checked="registerModel.agreementsAccepted"
+                :disabled="isBusy"
+                data-testid="auth-legal-consent-checkbox"
+              >
+                <span class="auth-legal-consent-text">{{ t('shell.auth.legal.agreePrefix') }}<template v-for="(doc, idx) in registerConsentDocuments" :key="doc.slug"><span v-if="idx > 0" class="auth-legal-sep">{{ idx === registerConsentDocuments.length - 1 ? t('shell.auth.legal.conjunction') : listSeparator() }}</span><button
+                    type="button"
+                    class="auth-legal-doc-btn"
+                    :data-testid="`auth-legal-doc-${doc.slug}`"
+                    @click.stop.prevent="openLegalModal(doc.slug)"
+                  >{{ t('shell.auth.legal.docQuote', { title: localizedLegalTitle(doc, locale) }) }}</button></template></span>
+              </NCheckbox>
+            </div>
+
+            <div v-if="smsEnabled" class="auth-method-row">
+              <button type="button" class="auth-link-btn" @click="switchRegisterMethod('sms')">
+                {{ t('shell.auth.link.useSmsRegister') }}
+              </button>
+            </div>
+
             <NButton
               type="primary"
               attr-type="submit"
               size="large"
               block
               :loading="isBusy"
-              :disabled="isProcessingOAuthCallback || configLoading || (realPlatform && !authConfig) || !registrationAvailable"
+              :disabled="isProcessingOAuthCallback || configLoading || (realPlatform && !authConfig) || !emailRegistrationAvailable"
             >
               {{ busy ? t('home.authModal.completing') : t('shell.auth.submit.register') }}
             </NButton>
           </NForm>
         </NTabPane>
+
+        <NTabPane v-if="wechatEnabled" name="wechat" :tab="t('shell.auth.tab.wechat')">
+          <div class="auth-wechat-pane" data-testid="auth-wechat-pane">
+            <div v-if="pendingWechatFallbackAttempt" class="auth-wechat-fallback-consent">
+              <NAlert type="success" :show-icon="true">
+                {{ t('shell.auth.wechat.consentPending') }}
+              </NAlert>
+              <NButton
+                type="primary"
+                size="large"
+                block
+                :loading="isProcessingWechatCallback || isBusy"
+                :disabled="realPlatform && registerConsentDocuments.length > 0 && !wechatAgreementsAccepted"
+                @click="completePendingWechatFallback(wechatAgreementsAccepted)"
+              >
+                {{ t('shell.auth.wechat.consentConfirm') }}
+              </NButton>
+            </div>
+            <WechatQrPanel
+              v-else-if="activeTab === 'wechat'"
+              purpose="login"
+              :referral-code="props.referralCode"
+              :agreements-accepted="wechatAgreementsAccepted"
+              :require-agreements="realPlatform && registerConsentDocuments.length > 0"
+              :disabled="isBusy"
+              :theme="theme"
+              @authenticated="handleWechatAuthenticated"
+              @agreements-required="handleWechatAgreementsRequired"
+              @error="msg => { authError = msg; }"
+            />
+
+            <p class="auth-wechat-hint">{{ t('shell.auth.wechat.autoRegisterHint') }}</p>
+
+            <div v-if="realPlatform && registerConsentDocuments.length > 0" class="auth-legal-consent" data-testid="auth-wechat-legal-consent">
+              <NCheckbox
+                v-model:checked="wechatAgreementsAccepted"
+                :disabled="isBusy"
+                data-testid="auth-wechat-legal-consent-checkbox"
+              >
+                <span class="auth-legal-consent-text">{{ t('shell.auth.legal.agreePrefix') }}<template v-for="(doc, idx) in registerConsentDocuments" :key="doc.slug"><span v-if="idx > 0" class="auth-legal-sep">{{ idx === registerConsentDocuments.length - 1 ? t('shell.auth.legal.conjunction') : listSeparator() }}</span><button
+                    type="button"
+                    class="auth-legal-doc-btn"
+                    :data-testid="`auth-wechat-legal-doc-${doc.slug}`"
+                    @click.stop.prevent="openLegalModal(doc.slug)"
+                  >{{ t('shell.auth.legal.docQuote', { title: localizedLegalTitle(doc, locale) }) }}</button></template></span>
+              </NCheckbox>
+            </div>
+          </div>
+        </NTabPane>
       </NTabs>
 
-      <template v-if="!modal || !realPlatform">
+      <template v-if="(wechatEnabled && activeTab !== 'wechat') || !modal || !realPlatform">
         <NDivider class="auth-divider">{{ t('shell.auth.oauth.divider') }}</NDivider>
 
         <div class="oauth-section">
           <NButton
+            v-if="wechatEnabled && activeTab !== 'wechat'"
+            block
+            size="large"
+            class="wechat-oauth-btn"
+            :disabled="isBusy"
+            data-testid="auth-wechat-switch-btn"
+            @click="switchToWechat"
+          >
+            <template #icon>
+              <svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true">
+                <path fill="#07C160" d="M8.69 3C4.44 3 1 5.93 1 9.55c0 2.04 1.12 3.86 2.86 5.06l-.72 2.2 2.52-1.26c.94.28 1.96.44 3.03.44.33 0 .66-.02.98-.05a5.8 5.8 0 0 1-.27-1.76c0-3.38 3.1-6.12 6.93-6.12.23 0 .45.01.67.03C16.22 5.13 12.8 3 8.69 3Zm-2.5 4.02a1.02 1.02 0 1 1 0 2.04 1.02 1.02 0 0 1 0-2.04Zm5.06 0a1.02 1.02 0 1 1 0 2.04 1.02 1.02 0 0 1 0-2.04Z" />
+                <path fill="#07C160" d="M16.33 9.2c-3.48 0-6.3 2.38-6.3 5.31 0 2.93 2.82 5.31 6.3 5.31.83 0 1.62-.13 2.35-.38l2.06 1.03-.58-1.78c1.49-.97 2.47-2.48 2.47-4.18 0-2.93-2.82-5.31-6.3-5.31Zm-2.1 3.35a.86.86 0 1 1 0 1.72.86.86 0 0 1 0-1.72Zm4.2 0a.86.86 0 1 1 0 1.72.86.86 0 0 1 0-1.72Z" />
+              </svg>
+            </template>
+            {{ t('shell.auth.oauth.wechatContinue') }}
+          </NButton>
+
+          <NButton
+            v-if="!modal || !realPlatform"
             block
             size="large"
             class="google-oauth-btn"
@@ -1128,6 +1688,15 @@ onUnmounted(() => {
           <a :href="isZh ? docsUrl('', 'en-US') : docsUrl('', 'zh-CN')">{{ isZh ? t('common.lang.en') : t('common.lang.zh') }}</a>
           <span aria-hidden="true">·</span>
           <a href="https://github.com/unrealm-ai/kikonow" target="_blank" rel="noopener noreferrer">{{ t('common.links.github') }}</a>
+          <template v-for="doc in footerLegalDocuments" :key="doc.slug">
+            <span aria-hidden="true">·</span>
+            <a
+              :href="legalDocumentPath(doc.slug, locale)"
+              target="_blank"
+              rel="noopener noreferrer"
+              :data-testid="`auth-legal-${doc.slug}`"
+            >{{ localizedLegalTitle(doc, locale) }}</a>
+          </template>
           <template v-if="hasSiteContactInfo">
             <span aria-hidden="true">·</span>
             <button
@@ -1162,6 +1731,23 @@ onUnmounted(() => {
           >{{ siteInfo.public_security_filing }}</a>
         </div>
       </div>
+
+      <nav
+        v-else-if="footerLegalDocuments.length > 0"
+        class="auth-modal-legal-links"
+        :aria-label="t('shell.legal.navAria')"
+        data-testid="auth-modal-legal-links"
+      >
+        <template v-for="(doc, idx) in footerLegalDocuments" :key="doc.slug">
+          <span v-if="idx > 0" aria-hidden="true">·</span>
+          <button
+            type="button"
+            class="auth-public-link-btn"
+            :data-testid="`auth-modal-legal-${doc.slug}`"
+            @click="openLegalModal(doc.slug)"
+          >{{ localizedLegalTitle(doc, locale) }}</button>
+        </template>
+      </nav>
     </div>
 
     <!-- Google OAuth 本地授权选择弹窗 (仅当后端返回 isMock 时触发) -->
@@ -1203,6 +1789,7 @@ onUnmounted(() => {
       </template>
     </NModal>
     <SiteContactModal v-if="!modal" v-model:show="showSiteContactModal" />
+    <LegalDocumentModal v-model:show="legalModalOpen" :slug="legalModalSlug" :theme="theme" />
   </div>
 </template>
 
@@ -1396,8 +1983,29 @@ onUnmounted(() => {
   gap: 8px;
 }
 
-.google-oauth-btn {
+.google-oauth-btn,
+.wechat-oauth-btn {
   font-weight: 500;
+}
+
+.auth-wechat-pane {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.auth-wechat-fallback-consent {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.auth-wechat-hint {
+  margin: 0;
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--id-text-muted);
+  text-align: center;
 }
 
 .auth-divider {
@@ -1414,6 +2022,22 @@ onUnmounted(() => {
   display: flex;
   flex-direction: column;
   gap: 4px;
+}
+
+.sms-phone-prefix {
+  font-family: var(--id-font-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--id-text-secondary);
+  padding-right: 4px;
+}
+
+.auth-sms-hint {
+  margin: -4px 0 10px;
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--id-text-muted);
 }
 
 .verify-code-row {
@@ -1536,6 +2160,48 @@ onUnmounted(() => {
   font: inherit;
   color: var(--id-text-secondary);
   cursor: pointer;
+}
+
+.auth-legal-consent {
+  margin: 2px 0 12px;
+}
+
+.auth-legal-consent :deep(.n-checkbox) {
+  align-items: flex-start;
+}
+
+.auth-legal-consent :deep(.n-checkbox__label) {
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: var(--id-text-secondary);
+}
+
+.auth-legal-doc-btn {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  padding: 0;
+  font: inherit;
+  font-weight: 500;
+  color: var(--id-accent-primary);
+  cursor: pointer;
+}
+
+.auth-legal-doc-btn:hover {
+  color: var(--id-accent-primary-hover);
+  text-decoration: underline;
+}
+
+.auth-modal-legal-links {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding-top: 10px;
+  border-top: 1px solid var(--id-border-hairline);
+  font-size: 12px;
+  color: var(--id-text-muted);
 }
 
 .auth-site-meta {

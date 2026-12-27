@@ -42,6 +42,7 @@ type Server struct {
 	Templates                 *service.TemplateService
 	Admin                     *service.AdminService
 	MailSettings              *service.MailSettingsService
+	SMSSettings               *service.SMSSettingsService
 	OAuthApps                 *service.OAuthAppService
 	ChannelDownloads          *service.ChannelDownloadSettingsService
 	Timezone                  *service.TimezoneSettingsService
@@ -55,6 +56,7 @@ type Server struct {
 	TaskLinks                 *service.TaskLinkSettingsService
 	LandingPage               *service.LandingPageSettingsService
 	Site                      *service.SiteSettingsService
+	Legal                     *service.LegalSettingsService
 	Channels                  *service.ChannelService
 	Skills                    *service.SkillService
 	Plugins                   *service.PluginService
@@ -64,6 +66,7 @@ type Server struct {
 	Agents                    *service.AgentService
 	WorkspaceMCP              *service.WorkspaceMCP
 	Auth                      *service.AuthService
+	WechatAuth                *service.WechatAuthService
 	Workspaces                *service.WorkspaceService
 	Origin                    string
 	SecureCookies             bool
@@ -72,6 +75,8 @@ type Server struct {
 	Logger                    *slog.Logger
 	TrustedProxies            []netip.Prefix
 	CodeLoginEnabled          bool
+	SMSCodeEnabled            bool
+	WechatLoginEnabled        bool
 }
 type operation func(http.ResponseWriter, *http.Request) (any, int, error)
 
@@ -87,7 +92,9 @@ func (s *Server) Handler() http.Handler {
 	s.templateRoutes(m)
 	s.adminRoutes(m)
 	s.mailSettingsRoutes(m)
+	s.smsSettingsRoutes(m)
 	s.oauthAppRoutes(m)
+	s.wechatAuthRoutes(m)
 	s.channelDownloadSettingsRoutes(m)
 	s.timezoneSettingsRoutes(m)
 	s.developerModeRoutes(m)
@@ -97,6 +104,7 @@ func (s *Server) Handler() http.Handler {
 	s.mcpNetworkSettingsRoutes(m)
 	s.landingPageSettingsRoutes(m)
 	s.siteSettingsRoutes(m)
+	s.legalSettingsRoutes(m)
 	s.hostedAssistantRoutes(m)
 	s.localFirstRunRoutes(m)
 	s.referralRoutes(m)
@@ -118,7 +126,7 @@ func (s *Server) Handler() http.Handler {
 	routes := map[string]operation{
 		"POST /api/v1/workspaces/{workspace_id}/invitations/{invitation_id}/retry-delivery": s.inviteRetry,
 		"GET /api/v1/auth/options":      s.authConfig,
-		"POST /api/v1/auth/email-codes": s.code, "POST /api/v1/auth/sessions": s.login, "POST /api/v1/auth/registrations": s.register, "POST /api/v1/auth/password-reset": s.reset, "DELETE /api/v1/auth/session": s.logout, "GET /api/v1/me": s.me,
+		"POST /api/v1/auth/email-codes": s.code, "POST /api/v1/auth/sms-codes": s.smsCode, "POST /api/v1/auth/sessions": s.login, "POST /api/v1/auth/sms-sessions": s.smsSession, "POST /api/v1/auth/registrations": s.register, "POST /api/v1/auth/password-reset": s.reset, "DELETE /api/v1/auth/session": s.logout, "GET /api/v1/me": s.me,
 		"GET /api/v1/workspaces": s.list, "POST /api/v1/workspaces": s.create, "GET /api/v1/workspaces/{workspace_id}": s.get, "PATCH /api/v1/workspaces/{workspace_id}": s.update, "GET /api/v1/workspaces/{workspace_id}/members": s.members, "PATCH /api/v1/workspaces/{workspace_id}/members/{user_id}": s.memberUpdate, "DELETE /api/v1/workspaces/{workspace_id}/members/{user_id}": s.memberRemove, "GET /api/v1/workspaces/{workspace_id}/invitations": s.invites, "POST /api/v1/workspaces/{workspace_id}/invitations": s.inviteCreate, "POST /api/v1/workspaces/{workspace_id}/invitations/{invitation_id}/revoke": s.inviteRevoke, "GET /api/v1/invitations/{token}": s.inspect, "POST /api/v1/invitations/{token}/accept": s.accept,
 	}
 	for pattern, op := range routes {
@@ -249,6 +257,10 @@ func requestPolicy(route string) (time.Duration, int64) {
 		// Allow up to 1 MiB decoded QR image plus base64/JSON overhead.
 		return 30 * time.Second, 2 << 20
 	}
+	if route == "PATCH /api/v1/platform/legal-settings" {
+		// Allow up to 12 bilingual Markdown legal documents plus JSON overhead.
+		return 30 * time.Second, 4 << 20
+	}
 	if route == "POST /api/v1/workspaces/{workspace_id}/model-profiles/test" {
 		return 45 * time.Second, 16384
 	}
@@ -358,6 +370,42 @@ func (s *Server) code(_ http.ResponseWriter, r *http.Request) (any, int, error) 
 	v, e := s.Auth.RequestCode(r.Context(), b.Email, b.Purpose, s.source(r))
 	return v, 200, e
 }
+func (s *Server) smsCode(_ http.ResponseWriter, r *http.Request) (any, int, error) {
+	var b struct {
+		Phone   string `json:"phone"`
+		Purpose string `json:"purpose"`
+	}
+	if e := decode(r, &b); e != nil {
+		return nil, 0, e
+	}
+	v, e := s.Auth.RequestSMSCode(r.Context(), b.Phone, b.Purpose, s.source(r))
+	return v, 200, e
+}
+func (s *Server) smsSession(w http.ResponseWriter, r *http.Request) (any, int, error) {
+	var b struct {
+		Phone              string `json:"phone"`
+		Code               string `json:"code"`
+		Challenge          string `json:"challenge_id"`
+		ReferralCode       string `json:"referral_code"`
+		AgreementsAccepted bool   `json:"agreements_accepted"`
+	}
+	if e := decode(r, &b); e != nil {
+		return nil, 0, e
+	}
+	ctx := service.WithRegistrationAgreementsAccepted(service.WithRegistrationReferral(r.Context(), b.ReferralCode), b.AgreementsAccepted)
+	a, t, created, e := s.Auth.AuthenticateSMS(ctx, b.Phone, b.Code, b.Challenge, s.source(r))
+	if e != nil {
+		return nil, 0, e
+	}
+	s.cookie(w, r, t)
+	if created {
+		if a.IsPlatformAdmin && s.Logger != nil {
+			s.Logger.InfoContext(r.Context(), "Initial platform administrator initialized on first registration", "event", "account.platform_admin_bootstrapped", "trace_id", w.Header().Get("X-Request-ID"), "account_id", a.ID)
+		}
+		return map[string]any{"user": a, "created": true}, 201, nil
+	}
+	return map[string]any{"user": a, "created": false}, 200, nil
+}
 func (s *Server) login(w http.ResponseWriter, r *http.Request) (any, int, error) {
 	var b struct {
 		Email     string `json:"email"`
@@ -388,13 +436,14 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) (any, int, error)
 }
 func (s *Server) register(w http.ResponseWriter, r *http.Request) (any, int, error) {
 	var b struct {
-		Email        string `json:"email"`
-		Name         string `json:"name"`
-		Method       string `json:"method"`
-		Password     string `json:"password"`
-		Code         string `json:"code"`
-		Challenge    string `json:"challenge_id"`
-		ReferralCode string `json:"referral_code"`
+		Email              string `json:"email"`
+		Name               string `json:"name"`
+		Method             string `json:"method"`
+		Password           string `json:"password"`
+		Code               string `json:"code"`
+		Challenge          string `json:"challenge_id"`
+		ReferralCode       string `json:"referral_code"`
+		AgreementsAccepted bool   `json:"agreements_accepted"`
 	}
 	if e := decode(r, &b); e != nil {
 		return nil, 0, e
@@ -402,7 +451,7 @@ func (s *Server) register(w http.ResponseWriter, r *http.Request) (any, int, err
 	var a service.Account
 	var t string
 	var e error
-	ctx := service.WithRegistrationReferral(r.Context(), b.ReferralCode)
+	ctx := service.WithRegistrationAgreementsAccepted(service.WithRegistrationReferral(r.Context(), b.ReferralCode), b.AgreementsAccepted)
 	switch b.Method {
 	case "password":
 		if b.Code != "" || b.Challenge != "" {
@@ -650,6 +699,14 @@ func (s *Server) authConfig(_ http.ResponseWriter, r *http.Request) (any, int, e
 			return nil, 0, err
 		}
 	}
+	smsEnabled := s.SMSCodeEnabled
+	if s.SMSSettings != nil {
+		smsPolicy, err := s.SMSSettings.Policy(r.Context())
+		if err != nil {
+			return nil, 0, err
+		}
+		smsEnabled = smsPolicy.Enabled
+	}
 	initialAdminSetup := false
 	if s.Auth != nil {
 		var err error
@@ -658,11 +715,27 @@ func (s *Server) authConfig(_ http.ResponseWriter, r *http.Request) (any, int, e
 			return nil, 0, err
 		}
 	}
+	wechatEnabled := s.WechatLoginEnabled
+	if s.WechatAuth != nil {
+		var err error
+		wechatEnabled, err = s.WechatAuth.Enabled(r.Context())
+		if err != nil {
+			return nil, 0, err
+		}
+	} else if s.OAuthApps != nil {
+		var err error
+		wechatEnabled, err = s.OAuthApps.WechatEnabled(r.Context())
+		if err != nil {
+			return nil, 0, err
+		}
+	}
 	return map[string]bool{
 		"password_registration_enabled":      !policy.VerificationRequired,
 		"email_code_enabled":                 policy.Enabled,
+		"sms_code_enabled":                   smsEnabled,
 		"registration_verification_required": policy.VerificationRequired,
 		"initial_admin_setup":                initialAdminSetup,
+		"wechat_login_enabled":               wechatEnabled,
 	}, 200, nil
 }
 
