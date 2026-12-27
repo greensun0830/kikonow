@@ -15,7 +15,10 @@ func TestNotificationDisplayTimezone(t *testing.T) {
 		{"2026-12-27T07:29:00Z", "invalid", "2026-12-27 15:29:00"},
 	}
 	for _, c := range cases {
-		at, _ := time.Parse(time.RFC3339, c.date)
+		at, err := time.Parse(time.RFC3339, c.date)
+		if err != nil {
+			t.Fatal(err)
+		}
 		got := displayNoticeTime(at, c.zone)
 		if got != c.want || strings.Contains(got, "UTC") {
 			t.Fatalf("timezone %s: got %q want %q", c.zone, got, c.want)

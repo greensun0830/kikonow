@@ -190,7 +190,10 @@ func displayNoticeTime(at time.Time, zone string) string {
 	loc, err := service.ScheduleLocation(zone)
 	if err != nil {
 		// A malformed legacy setting must not prevent a result notification.
-		loc, _ = service.ScheduleLocation("")
+		loc, err = service.ScheduleLocation("")
+		if err != nil {
+			loc = time.UTC
+		}
 	}
 	if loc == nil {
 		loc = time.UTC
