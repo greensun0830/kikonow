@@ -680,6 +680,10 @@ func (f *proxyFixture) startEngineBinary(t *testing.T, ctx context.Context, root
 func TestOfficialModelWorkspaceOwnerPayerUpgrade(t *testing.T) {
 	ctx := t.Context()
 	db, _, w, owner := modelFixtureThrough(t, "000103_conversation_last_message.sql")
+	// Current proxy admission reads the optional model context window. Apply
+	// just that independent, later schema addition to the historical fixture;
+	// the payer migration itself still starts from the unchanged 103 contract.
+	applyTestMigrations(t, ctx, db, "000183_harness_reasoning_effort.sql", "000184_model_context_window.sql")
 	f := modelProxyFixtureOnDB(t, db)
 	// Registration now reads account fields added in 129. Seed the 103-era
 	// accounts and supplier model, then exercise the real proxy and ledger.
