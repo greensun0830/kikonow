@@ -198,3 +198,50 @@ func writePiIntermediate(t *testing.T, db *sql.DB, w, session, turn, input, text
 		session, w, turn, input, id, text)
 	return id
 }
+
+// A queued intermediate event is not proof of an externally visible reply.
+// Reconciliation must wait for the queue, then decide from the durable group
+// message and the actual final content rather than suppress both.
+func TestWebGroupIntermediateDeliveryReceiptControlsFinal(t *testing.T) {
+	for _, tc := range []struct{ name, early, final, want string }{
+		{"discarded_candidate", "   ", "final result only", "final result only"},
+		{"delivered_early_empty_final", "quick answer only", "", "quick answer only"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db, m, store, w, actor, agent, group := webMessageFixture(t)
+			ctx := context.Background()
+			msg, _, err := m.PostWebGroupMessage(ctx, w, actor, group, "receipt-seam", manager.WebGroupPost{Text: "source", MentionAgentIDs: []string{agent}})
+			channelTestRequire(t, err)
+			channelTestRequire(t, store.ProcessWebGroupInbox(ctx))
+			var session, input string
+			channelTestRequire(t, db.QueryRow(`SELECT i.session_id,i.id FROM manager_web_group_inbox n JOIN manager_inputs i ON i.id=n.input_id WHERE n.message_id=$1`, msg.ID).Scan(&session, &input))
+			turn := reviewStartTurn(t, db, w, session, input, manager.NewID(), 1)
+			early := writePiIntermediate(t, db, w, session, turn, input, tc.early)
+			var queued bool
+			channelTestRequire(t, db.QueryRow(`SELECT EXISTS(SELECT FROM manager_chat_intermediate_replies WHERE message_id=$1)`, early).Scan(&queued))
+			if !queued {
+				t.Fatal("intermediate candidate not queued")
+			}
+			if tc.final != "" {
+				reviewExec(t, db, `WITH next AS (UPDATE manager_sessions SET last_event_seq=last_event_seq+1 WHERE id=$1 RETURNING last_event_seq)
+INSERT INTO manager_session_events(workspace_id,session_id,seq,event)
+SELECT $2,$1,last_event_seq,jsonb_build_object('type','agent.message','turn_id',$3::text,'input_id',$4::text,'content',jsonb_build_array(jsonb_build_object('type','text','text',$5::text))) FROM next`, session, w, turn, input, tc.final)
+			}
+			reviewFinishTurn(t, db, session, input, turn)
+			for range 3 {
+				channelTestRequire(t, store.MaterializeWebGroupReplies(ctx))
+			}
+			var count int
+			var text string
+			channelTestRequire(t, db.QueryRow(`SELECT count(*),COALESCE(max(text),'') FROM manager_web_group_messages WHERE group_id=$1 AND author_kind='assistant'`, group).Scan(&count, &text))
+			if count != 1 || text != tc.want {
+				t.Fatalf("expected one visible %q, got %d %q", tc.want, count, text)
+			}
+			var done bool
+			channelTestRequire(t, db.QueryRow(`SELECT i.web_group_reply_done AND NOT EXISTS(SELECT FROM manager_chat_intermediate_replies WHERE turn_id=$2) FROM manager_inputs i WHERE id=$1`, input, turn).Scan(&done))
+			if !done {
+				t.Fatal("delivery ledger or queue unresolved")
+			}
+		})
+	}
+}
