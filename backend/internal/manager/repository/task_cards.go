@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/unrealm-ai/kikonow/backend/internal/manager/service"
+	platform "github.com/unrealm-ai/kikonow/backend/internal/platform/service"
 )
 
 // A channel card belongs to its real triggering speaker, not the whole group.
@@ -78,7 +79,14 @@ func (s *Store) DecideCard(ctx context.Context, w, actor, id string, edition int
 	defer func() { _ = tx.Rollback() }() //nolint:errcheck // The committed transaction is already closed.
 	var state string
 	var currentEdition int
-	if err = tx.QueryRowContext(ctx, `SELECT e.state,e.edition`+taskOwner+` JOIN manager_task_card_editions e ON (e.task_id,e.edition)=(k.id,k.card_edition) WHERE s.workspace_id=$1 AND ((`+legacyCard+` AND `+sessionRead(ctx, actor)+` AND manager_web_chat_allowed(c,$2) AND s.lifecycle='active' AND c.lifecycle='active' AND platform_agent_web_allowed(s.workspace_id,s.agent_id,$2))
+	// Workspace MCP is a verified machine principal, not a Web member.
+	// Keep its pre-existing scope restricted to its own MCP conversation.
+	// The human creator/follower policy must not silently revoke this path.
+	legacyOrMachine := legacyCard
+	if a, ok := platform.WorkspaceMCPFrom(ctx); ok && a.ID == actor {
+		legacyOrMachine = "(" + legacyCard + " OR (c.workspace_mcp AND c.web_user_id=$2 AND k.card_creator_user_id=$2))"
+	}
+	if err = tx.QueryRowContext(ctx, `SELECT e.state,e.edition`+taskOwner+` JOIN manager_task_card_editions e ON (e.task_id,e.edition)=(k.id,k.card_edition) WHERE s.workspace_id=$1 AND ((`+legacyOrMachine+` AND `+sessionRead(ctx, actor)+` AND manager_web_chat_allowed(c,$2) AND s.lifecycle='active' AND c.lifecycle='active' AND platform_agent_web_allowed(s.workspace_id,s.agent_id,$2))
  OR (k.card_creator_user_id=$2 AND manager_web_task_card_can_comment(k.id,$2))) AND k.id=$3 FOR UPDATE OF k,e`, w, actor, id).Scan(&state, &currentEdition); err != nil {
 		return visibleError(err)
 	}

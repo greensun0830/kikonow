@@ -2,6 +2,7 @@ package repository
 
 import (
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 )
@@ -103,6 +104,10 @@ func TestTriggerReportCardEditionState(t *testing.T) {
 			prompt := finishGroupReport(t, store, input, conv, "verified report")
 			var r map[string]any
 			channelTestRequire(t, json.Unmarshal([]byte(prompt[strings.LastIndexByte(prompt, '\n')+1:]), &r))
+			interim := tc.outcome == "card_working" || tc.outcome == "card_review" || tc.outcome == "card_awaiting_files"
+			if strings.Contains(fmt.Sprint(r["result"]), "public result") != interim {
+				t.Fatalf("wrong interim result visibility: %s", prompt)
+			}
 			if r["outcome"] != tc.outcome || r["card_state"] != tc.state || strings.Contains(prompt, "token=secret") || strings.Contains(prompt, "/Users/") || strings.Contains(prompt, "committed result") != (tc.outcome == "completed") {
 				t.Fatalf("wrong card report: %s", prompt)
 			}

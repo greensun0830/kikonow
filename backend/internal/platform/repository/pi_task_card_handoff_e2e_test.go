@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -13,11 +15,19 @@ import (
 	"time"
 
 	managerrepo "github.com/unrealm-ai/kikonow/backend/internal/manager/repository"
+	manager "github.com/unrealm-ai/kikonow/backend/internal/manager/service"
 )
 
 // Drive model decisions with a local fixture; execute the actual Pi, Runner,
 // Manager authorization, handoff commit, and recipient turn.
 func TestPiTaskCardHandoffEndToEnd(t *testing.T) { testPiTaskCardHandoff(t, false) }
+
+func TestPiTaskCardHandoffBrowserAfterRestart(t *testing.T) {
+	if os.Getenv("KIKO_TEST_HANDOFF_BROWSER") == "" {
+		t.Skip("set KIKO_TEST_HANDOFF_BROWSER for browser acceptance")
+	}
+	testPiTaskCardHandoff(t, false)
+}
 
 func TestManagerRuntimeWorkAmendmentsEndToEnd(t *testing.T) { testPiTaskCardHandoff(t, true) }
 
@@ -57,6 +67,7 @@ func testPiTaskCardHandoff(t *testing.T, revise bool) {
 			t.Error(err)
 			return false
 		}
+		req, _ = splitProjectedReminder(req)
 		var user string
 		var tools []string
 		for _, m := range req.Messages {
@@ -87,6 +98,9 @@ func testPiTaskCardHandoff(t *testing.T, revise bool) {
 			return true
 		}
 		switch {
+		case strings.Contains(user, "[系统消息] 任务回告") && strings.Contains(user, result):
+			humanTextStream(t, w, "PI_HANDOFF_REPORTED")
+			return true
 		case strings.Contains(user, "PI_REVISE_CARD"):
 			sub := cardID.FindStringSubmatch(user)
 			if len(sub) != 2 {
@@ -161,13 +175,70 @@ func testPiTaskCardHandoff(t *testing.T, revise bool) {
 	root := confirmationRuntimeRoot(t, repo, temp)
 	t.Setenv("KIKO_CONTEXT_ROOT", filepath.Join(temp, "context"))
 	t.Setenv("KIKO_RUNTIME_TEMP_ROOT", filepath.Join(temp, "runtime"))
-	if binary := os.Getenv("KIKO_TEST_ENGINE_BINARY"); binary != "" {
-		defer f.startEngineBinary(t, ctx, root, binary, filepath.Join(temp, "state"))()
+	browser := ""
+	if t.Name() == "TestPiTaskCardHandoffBrowserAfterRestart" {
+		browser = os.Getenv("KIKO_TEST_HANDOFF_BROWSER")
+	}
+	var stop func()
+	binary := os.Getenv("KIKO_TEST_ENGINE_BINARY")
+	if binary != "" {
+		stop = f.startEngineBinary(t, ctx, root, binary, filepath.Join(temp, "state"))
 	} else {
-		defer f.startEngineFrom(t, ctx, repo, root)()
+		stop = f.startEngineFrom(t, ctx, repo, root)
+	}
+	defer func() {
+		if stop != nil {
+			stop()
+		}
+	}()
+	browserPhase := func(phase, task string) {
+		t.Helper()
+		u, e := url.Parse(f.server.URL)
+		if e != nil {
+			t.Fatal(e)
+		}
+		token := ""
+		for _, c := range client.Jar.Cookies(u) {
+			if c.Name == "kiko_session" {
+				token = c.Value
+			}
+		}
+		if token == "" {
+			t.Fatal("missing fixture session cookie")
+		}
+		cmd := exec.CommandContext(ctx, "node", browser, f.server.URL, wid, source, phase, task)
+		cmd.Stdin = strings.NewReader(token)
+		if out, e := cmd.CombinedOutput(); e != nil {
+			t.Fatalf("browser handoff %s: %v %s", phase, e, out)
+		} else {
+			t.Logf("%s", out)
+		}
 	}
 	route := base + "/sessions/" + sid
-	f.api(t, client, "POST", route+"/inputs", map[string]string{"text": "PI_HANDOFF_START " + requirement}, "pi-handoff", 201)
+	if browser != "" {
+		if binary == "" {
+			t.Fatal("browser restart requires KIKO_TEST_ENGINE_BINARY")
+		}
+		// Wait for the actual Engine registration/heartbeat before interrupting it.
+		// Stopping a process before it registers would test process launch, not restart recovery.
+		var firstEngine string
+		readyBy := time.Now().Add(15 * time.Second)
+		for time.Now().Before(readyBy) {
+			if f.db.QueryRowContext(ctx, `SELECT id FROM manager_engines WHERE host_id='model-proxy-test' AND accepting AND heartbeat_seq>0 ORDER BY last_seen_at DESC LIMIT 1`).Scan(&firstEngine) == nil {
+				break
+			}
+			time.Sleep(100 * time.Millisecond)
+		}
+		if firstEngine == "" {
+			t.Fatal("Engine did not become ready before restart")
+		}
+		stop()
+		stop = nil
+		stop = f.startEngineBinary(t, ctx, root, binary, filepath.Join(temp, "state"))
+		browserPhase("begin", "")
+	} else {
+		f.api(t, client, "POST", route+"/inputs", map[string]string{"text": "PI_HANDOFF_START " + requirement}, "pi-handoff", 201)
+	}
 	var destination, status, cardState, cardResult, task string
 	requested := false
 	deadline := time.Now().Add(time.Minute)
@@ -185,7 +256,33 @@ func testPiTaskCardHandoff(t *testing.T, revise bool) {
 		if err == nil && status == "completed" && cardState == "delivered" && cardResult == result {
 			events := f.api(t, client, "GET", base+"/sessions/"+destination+"/events?type=agent.message", nil, "", 200)
 			if strings.Contains(fmt.Sprint(events["items"]), result) {
+				detail := f.api(t, client, "GET", base+"/tasks/"+task, nil, "", 200)
+				if detail["conversation_id"] != conv["id"] {
+					t.Fatalf("task detail no longer belongs to the original chat: %v", detail["conversation_id"])
+				}
+				items := f.api(t, client, "GET", base+"/tasks?conversation_id="+conv["id"].(string), nil, "", 200)
+				if !strings.Contains(fmt.Sprint(items["items"]), task) {
+					t.Fatalf("task missing from original conversation after handoff")
+				}
+
 				if !revise {
+					if browser != "" {
+						// The receiver's completed result must be admitted back to the original chat and rendered.
+						var reportTurn string
+						e := f.db.QueryRowContext(ctx, `SELECT id FROM manager_turns WHERE session_id=$1 AND status='completed' ORDER BY turn_no LIMIT 1`, destination).Scan(&reportTurn)
+						if e != nil {
+							t.Fatal(e)
+						}
+						// Normal callback and recovery converge on the same receipt.
+						if _, e = store.ReportTaskResult(ctx, manager.TaskResult{TurnID: reportTurn}); e != nil {
+							t.Fatal(e)
+						}
+						browserPhase("verify", task)
+						var reports int
+						if e = f.db.QueryRowContext(ctx, `SELECT count(*) FROM manager_task_reports WHERE source_turn_id=$1 AND target_session_id=$2 AND status='admitted'`, reportTurn, sid).Scan(&reports); e != nil || reports != 1 {
+							t.Fatalf("original chat reports=%d err=%v", reports, e)
+						}
+					}
 					return
 				}
 				if !requested {

@@ -27,7 +27,7 @@ export const managerApi = {
   confirm: (w: string, id: string, requestID: string, confirmed: boolean) => platformRequest(`${sessionPath(w, id)}/inputs`, { ...post({ confirmation: { request_id: requestID, confirmed } }), headers: { 'Idempotency-Key': requestID } }),
   stop: (w: string, id: string) => platformRequest<ManagerSession>(`${sessionPath(w, id)}/stop`, post({}))
 };
-export const eventTypes = ['task.card_created', 'task.card_updated', 'task.progress_updated', 'work_item.notice', 'user.message', 'agent.message', 'agent.thinking', 'agent.tool_use', 'agent.tool_result', 'input.updated', 'turn.updated', 'session.updated', 'session.requires_action', 'session.error'];
+export const eventTypes = ['task.card_created', 'task.card_updated', 'task.progress_updated', 'work_item.notice', 'user.message', 'agent.message', 'agent.thinking', 'agent.tool_use', 'agent.tool_result', 'input.updated', 'turn.updated', 'session.created', 'session.updated', 'session.requires_action', 'session.error'];
 export function mergeEvents(current: SessionEvent[], incoming: SessionEvent[], session: string): SessionEvent[] {
   const map = new Map(current.map(e => [e.seq, e]));
   for (const e of incoming) {

@@ -19,6 +19,7 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 	managerrepo "github.com/unrealm-ai/kikonow/backend/internal/manager/repository"
@@ -29,6 +30,8 @@ import (
 
 const eventTestPrompt = "根据 metadata.event 只执行对应的一项。\n1. push：调用 GitHub 的 get_commit，sha 参数逐字复制 body.after。阅读返回的 shipping.go 补丁，用一句中文告诉研发群免运费门槛发生了什么变化。回复中写出减号和加号两行中各自的具体数字。"
 const issueTestPrompt = "2. issues 且 body.action 为 opened：只回复一行“新建 Issue #编号：标题”。用 body.issue.number 替换编号，用 body.issue.title 替换标题，原样保留标题。"
+const scheduleE2EPrompt = "E2E_SCHEDULE_DELIVERY: 核对定时任务并交付。"
+const scheduleE2EResult = "定时任务已核对并交付。"
 const eventFileTestPrompt = "读取本次事件原件，返回其中的校验词。"
 
 var eventTestFilename = regexp.MustCompile(`webhook-[0-9a-f-]{36}\.body`)
@@ -113,16 +116,20 @@ func installEventTestPlugin(t *testing.T, ctx context.Context, db *sql.DB, runti
 func eventModelReply(t *testing.T, w http.ResponseWriter, body runtimeRequest, after string) bool {
 	t.Helper()
 	var input, result string
+	toolCount := 0
 	for _, m := range body.Messages {
 		if m.Role == "user" {
 			input = reminderText(m.Content)
+			result = ""
+			toolCount = 0
 		}
 		if m.Role == "tool" {
 			result += fmt.Sprint(m.Content)
+			toolCount++
 		}
 	}
 	if strings.Contains(input, "[系统消息] 任务回告") {
-		if !strings.Contains(input, `"kind":"webhook"`) || !strings.Contains(input, `"occurred_at"`) ||
+		if (!strings.Contains(input, `"kind":"webhook"`) && !strings.Contains(input, `"kind":"schedule"`)) || !strings.Contains(input, `"occurred_at"`) ||
 			strings.Contains(input, issueTestPrompt) || strings.Contains(input, "refs/heads/main") {
 			t.Error("report must contain the event origin and no raw hook or original instructions")
 		}
@@ -154,6 +161,27 @@ func eventModelReply(t *testing.T, w http.ResponseWriter, body runtimeRequest, a
 		t.Error("trigger instruction was received without a task card snapshot")
 	}
 
+	// Complete a real card through the model-visible tool, not a synthetic
+	// SQL update. The turn and card state can then be independently checked.
+	submit := func(text string, after int) bool {
+		if toolCount > after {
+			humanTextStream(t, w, text)
+			return true
+		}
+		for _, tool := range body.Tools {
+			if strings.HasSuffix(tool.Function.Name, "__task_card_submit_result") || tool.Function.Name == "task_card_submit_result" {
+				humanToolStream(t, w, []string{tool.Function.Name}, []any{map[string]string{"result": text}})
+				return true
+			}
+		}
+		t.Error("trigger card submit tool missing")
+		humanTextStream(t, w, "TRIGGER_CARD_TOOL_MISSING")
+		return true
+	}
+	if strings.Contains(input, scheduleE2EPrompt) {
+		return submit(scheduleE2EResult, 0)
+	}
+
 	if strings.Contains(input, eventFileTestPrompt) {
 		if strings.Count(input, eventFileTestPrompt) != 1 {
 			t.Error("the file-backed webhook instruction must reach the model once")
@@ -179,8 +207,7 @@ func eventModelReply(t *testing.T, w http.ResponseWriter, body runtimeRequest, a
 		t.Error("the inline webhook instruction must reach the model once")
 	}
 	if strings.Contains(input, "运费文档遗漏") {
-		humanTextStream(t, w, "新建 Issue #42：运费文档遗漏")
-		return true
+		return submit("新建 Issue #42：运费文档遗漏", 0)
 	}
 	if !strings.Contains(input, after) {
 		t.Error("missing push SHA in model input")
@@ -190,8 +217,7 @@ func eventModelReply(t *testing.T, w http.ResponseWriter, body runtimeRequest, a
 		if !strings.Contains(result, "freeShippingThreshold") {
 			t.Errorf("missing commit diff in tool result: %.180s", result)
 		}
-		humanTextStream(t, w, "代码变更：免运费门槛从 100 降到 80。")
-		return true
+		return submit("代码变更：免运费门槛从 100 降到 80。", 1)
 	}
 	for _, tool := range body.Tools {
 		if strings.HasSuffix(tool.Function.Name, "__get_commit") {
@@ -240,13 +266,37 @@ func githubHeaders(secret, kind, id, body string) http.Header {
 	return h
 }
 
-func eventWebhookAcceptance(t *testing.T, ctx context.Context, db *sql.DB, store *managerrepo.Store, mux http.Handler, w, actor, employee, commitTool string, repo eventTestRepo, wait func(func() bool)) {
+func eventWebhookAcceptance(t *testing.T, ctx context.Context, db *sql.DB, store *managerrepo.Store, mux http.Handler, w, actor, employee, commitTool string, repo eventTestRepo, wait func(func() bool), origin, token string, stop, restart func()) {
 	t.Helper()
 	server := httptest.NewServer(mux)
 	defer server.Close()
 	group := service.NewID()
 	reviewExec(t, db, `INSERT INTO platform_web_groups(id,workspace_id,title,created_by) VALUES($1,$2,'Webhook 研发测试群',$3)`, group, w, actor)
 	reviewExec(t, db, `INSERT INTO platform_web_group_agents(group_id,workspace_id,agent_id,status)VALUES($1,$2,$3,'active')`, group, w, employee)
+	browser := os.Getenv("KIKO_TEST_TRIGGER_BROWSER")
+	if browser != "" {
+		reviewExec(t, db, `INSERT INTO platform_web_group_members(group_id,workspace_id,user_id,role,status) VALUES($1,$2,$3,'owner','active') ON CONFLICT DO NOTHING`, group, w, actor)
+		// Restart actual Engine with the same storage before external events.
+		wait(func() bool {
+			var ready bool
+			return db.QueryRowContext(ctx, "SELECT EXISTS(SELECT FROM manager_engines WHERE accepting AND heartbeat_seq>0)").Scan(&ready) == nil && ready
+		})
+		stop()
+		restart()
+	}
+	browserVerify := func(task, expected string) {
+		t.Helper()
+		if browser == "" {
+			return
+		}
+		cmd := exec.CommandContext(ctx, "node", browser, origin, w, task, expected)
+		cmd.Stdin = strings.NewReader(token)
+		if output, e := cmd.CombinedOutput(); e != nil {
+			t.Fatalf("browser trigger card: %v %s", e, output)
+		} else {
+			t.Logf("%s", output)
+		}
+	}
 	target, err := store.ResolveTriggerGroupCandidate(ctx, w, actor, employee, manager.TriggerGroupResolve{Provider: "web", CandidateID: group})
 	if err != nil {
 		t.Fatal(err)
@@ -305,6 +355,14 @@ func eventWebhookAcceptance(t *testing.T, ctx context.Context, db *sql.DB, store
 			t.Errorf("wrong %s group message: %s", item.name, text)
 		}
 		t.Logf("%s same hook, actual Web group message: %s", item.name, text)
+		if os.Getenv("KIKO_EVENT_MODEL_BASE_URL") == "" {
+			var state, cardResult string
+			if err = db.QueryRowContext(ctx, `SELECT e.state,e.result FROM manager_task_card_editions e JOIN manager_tasks k ON k.id=e.task_id AND k.card_edition=e.edition WHERE k.id=$1`, got.TaskID).Scan(&state, &cardResult); err != nil || state != "delivered" || !strings.Contains(cardResult, item.expected) {
+				t.Fatalf("hook card state=%s result=%s err=%v", state, cardResult, err)
+			}
+			browserVerify(got.TaskID, item.expected)
+		}
+
 		var calls int
 		var diffCalls int
 		if err = db.QueryRowContext(ctx, `SELECT count(*),count(*) FILTER (WHERE event::text LIKE '%freeShippingThreshold%') FROM manager_session_events WHERE session_id=$1 AND event->>'type'='agent.tool_result' AND event->>'status'='completed' AND event->>'name' LIKE '%get_commit'`, got.SessionID).Scan(&calls, &diffCalls); err != nil || item.name == "issues" && calls != 0 || item.name == "push" && diffCalls == 0 {
@@ -317,6 +375,36 @@ func eventWebhookAcceptance(t *testing.T, ctx context.Context, db *sql.DB, store
 	}
 	if os.Getenv("KIKO_EVENT_MODEL_BASE_URL") != "" {
 		return
+	}
+	// A real scheduled event follows the same independent execution and
+	// report-to-group path. Use a deterministic due time rather than waiting
+	// for wall clock; invoke the production scheduler admission method.
+	if browser != "" {
+		scheduleConfig, marshalErr := json.Marshal(map[string]any{"cron": "* * * * *", "timezone": "Asia/Shanghai", "description": scheduleE2EPrompt, "businessKey": map[string]string{"mode": "empty"}})
+		if marshalErr != nil {
+			t.Fatal(marshalErr)
+		}
+		schedule, saveErr := store.SaveTrigger(ctx, w, actor, employee, "", manager.TriggerWrite{Name: "浏览器定时验收", Kind: "schedule", Enabled: true, Config: scheduleConfig, AllowedActions: []string{"create_task"}, NotificationTargets: json.RawMessage(`[{"conversation_id":"` + target.ConversationID + `"}]`)})
+		if saveErr != nil {
+			t.Fatal(saveErr)
+		}
+		due := time.Now().UTC().Truncate(time.Minute)
+		reviewExec(t, db, "UPDATE manager_triggers SET next_due=$2 WHERE id=$1", schedule.ID, due)
+		tick := manager.TriggerScheduleTick{Version: schedule.Version, ExpectedDue: due, RecoveryStartedAt: due.Add(-time.Minute)}
+		receipt, e := store.TickTriggerSchedule(ctx, schedule.ID, tick)
+		if e != nil || receipt.Receipt == nil || receipt.Status != "accepted" {
+			t.Fatal(receipt, e)
+		}
+		task := receipt.Receipt.TaskID
+		wait(func() bool {
+			if e := store.MaterializeTriggerNotifications(ctx); e != nil {
+				t.Fatal(e)
+			}
+			var ok bool
+			e := db.QueryRowContext(ctx, `SELECT EXISTS(SELECT FROM manager_trigger_notifications n JOIN manager_web_group_messages m ON m.id=n.web_message_id JOIN manager_tasks k ON k.id=n.task_id JOIN manager_task_card_editions ed ON ed.task_id=k.id AND ed.edition=k.card_edition WHERE n.task_id=$1 AND n.status='sent' AND m.group_id=$2 AND ed.state='delivered' AND ed.result=$3 AND strpos(m.text,$3)>0)`, task, group, scheduleE2EResult).Scan(&ok)
+			return e == nil && ok
+		})
+		browserVerify(task, scheduleE2EResult)
 	}
 	// Edit the prompt and clear the result group while keeping the public hook and key.
 	write.Version, write.NotificationTargets = hook.Version, json.RawMessage(`[]`)

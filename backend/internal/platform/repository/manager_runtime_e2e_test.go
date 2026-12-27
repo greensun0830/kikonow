@@ -433,7 +433,7 @@ func testManagerRuntime(t *testing.T, mode string) {
 	if mode == "workspace-mcp" {
 		mountWorkspaceMCPFixture(t, mux, db, auth, agents, models, capabilities, svc, origin, root)
 	}
-	if cardBrowser != "" {
+	if cardBrowser != "" || (mode == "events" && os.Getenv("KIKO_TEST_TRIGGER_BROWSER") != "") {
 		mux.Handle("/api/", (&platformcontroller.Server{Auth: auth, Workspaces: &service.WorkspaceService{Store: NewWorkspaceStore(db)}, Agents: agents, Models: models, Origin: origin}).Handler())
 		dist := os.Getenv("KIKO_PROXY_WEB_DIST")
 		if dist == "" {
@@ -760,7 +760,7 @@ func testManagerRuntime(t *testing.T, mode string) {
 		return
 	}
 	if mode == "events" {
-		eventWebhookAcceptance(t, ctx, db, store, mux, workspace, actor, agent.ID, eventCommitTool, eventRepo, wait)
+		eventWebhookAcceptance(t, ctx, db, store, mux, workspace, actor, agent.ID, eventCommitTool, eventRepo, wait, origin, token, func() { stopEngine(); stopEngine = nil }, func() { host = "trigger-replacement"; stopEngine = startEngine() })
 		return
 	}
 	if mode == "feishu-system-group" {

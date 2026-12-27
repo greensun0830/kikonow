@@ -80,6 +80,7 @@ func employeeManagementFixtureReply(t *testing.T, out http.ResponseWriter, body 
 	if json.Unmarshal(b, &r) != nil || !strings.Contains(string(b), installFixturePrompt) {
 		return false
 	}
+	r, _ = splitProjectedReminder(r)
 	var user string
 	var results []string
 	for _, m := range r.Messages {

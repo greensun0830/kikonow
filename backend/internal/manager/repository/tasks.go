@@ -24,6 +24,11 @@ var taskFrom = taskOwner + ` LEFT JOIN manager_task_card_editions ed ON (ed.task
 // The task's trigger owns a business Space. A recipient Session may use a
 // different internal group, which is never a card's advertised association.
 const businessCardSpace = `CASE WHEN k.trigger_id IS NOT NULL AND k.card_title IS NOT NULL THEN k.task_space_id END`
+
+// The card stays associated with its creation conversation, regardless of which
+// employee's internal task space currently executes it. Session-level read
+// authorization remains unchanged.
+const taskConversation = `CASE WHEN k.card_title IS NOT NULL THEN k.conversation_id ELSE s.conversation_id END`
 const taskColumns = publicSessionColumns + `,k.id,k.created_at,a.name,a.avatar,k.source_chat_session_id,k.source_chat_input_id,li.value,lt.value,
  (SELECT e.event FROM manager_session_events e WHERE e.session_id=s.id AND e.event->>'type'='task.progress_updated'
  AND e.event->>'turn_id'=COALESCE(s.active_turn_id::text,lt.value->>'id') ORDER BY e.seq DESC LIMIT 1),
@@ -33,7 +38,7 @@ const taskColumns = publicSessionColumns + `,k.id,k.created_at,a.name,a.avatar,k
  'supporting_facts',COALESCE((SELECT jsonb_agg(entry-'turn_id') FROM jsonb_array_elements(COALESCE(ed.progress->'supporting_facts','[]')) entry),'[]'),
  'supporting_materials',COALESCE((SELECT jsonb_agg(entry-'digest'-'session_id') FROM jsonb_array_elements(COALESCE(ed.progress->'supporting_files','[]')) entry),'[]'),
  'files',COALESCE((SELECT jsonb_agg(` + fileFields + `||jsonb_build_object('edition',ca.edition) ORDER BY ca.edition DESC,f.created_at,f.id)
- FROM manager_task_card_artifacts ca JOIN manager_task_artifacts f ON f.id=ca.artifact_id JOIN manager_turns ft ON ft.id=f.turn_id WHERE ca.task_id=k.id),'[]'::jsonb)) END, (` + businessCardSpace + `), (k.trigger_id IS NOT NULL),hb.reason`
+ FROM manager_task_card_artifacts ca JOIN manager_task_artifacts f ON f.id=ca.artifact_id JOIN manager_turns ft ON ft.id=f.turn_id WHERE ca.task_id=k.id),'[]'::jsonb)) END, (` + businessCardSpace + `), (k.trigger_id IS NOT NULL),hb.reason,COALESCE((` + taskConversation + `)::text,'')`
 const fileFields = `jsonb_build_object('artifact_id',f.id,'name',f.name,'version',f.version,'size_bytes',f.size_bytes,'media_type',f.media_type,'session_id',ft.session_id)`
 
 // scanSession remains the single implementation of execution/admission reads.
@@ -48,7 +53,7 @@ func scanTask(row scanner) (service.Task, error) {
 	var input, turn, progress, card []byte
 	var businessSpace, handoffBlockReason *string
 	var fromTrigger bool
-	r := appendedScanner{scanner: row, extra: []any{&out.TaskID, &out.CreatedAt, &out.Agent.Name, &out.Agent.Avatar, &out.Source.ChatSessionID, &out.Source.ChatInputID, &input, &turn, &progress, &out.VideoGenerationStatus, &card, &businessSpace, &fromTrigger, &handoffBlockReason, &out.WorkItemID}}
+	r := appendedScanner{scanner: row, extra: []any{&out.TaskID, &out.CreatedAt, &out.Agent.Name, &out.Agent.Avatar, &out.Source.ChatSessionID, &out.Source.ChatInputID, &input, &turn, &progress, &out.VideoGenerationStatus, &card, &businessSpace, &fromTrigger, &handoffBlockReason, &out.ConversationID, &out.WorkItemID}}
 	st, err := scanSession(r)
 	if err != nil {
 		return out, err
@@ -57,7 +62,6 @@ func scanTask(row scanner) (service.Task, error) {
 	out.PlanningState = v.PlanningState
 	out.PlanningVersion = v.PlanningVersion
 	out.SessionID = v.ID
-	out.ConversationID = v.ConversationID
 	out.TaskSpaceID = v.TaskSpaceID
 	out.Title = v.Title
 	out.Agent.ID = v.AgentID
@@ -185,7 +189,7 @@ func taskSelection(ctx context.Context, actor string, f service.TaskFilter) stri
 	}
 	return taskFrom + ` WHERE s.workspace_id=$1 AND ` + access + `
  AND p.debug_package_ids IS NULL AND ($3='' OR position(lower($3) in lower(` + title + `))>0 OR k.id::text=lower($3))
- AND ($4='' OR s.agent_id::text=$4) AND ($5='' OR s.conversation_id::text=$5)
+ AND ($4='' OR s.agent_id::text=$4) AND ($5='' OR (` + taskConversation + `)::text=$5)
  AND ($6='' OR lt.value->>'status'=$6) AND ($7='' OR s.lifecycle=$7) AND ($8='' OR (CASE WHEN k.card_title IS NULL THEN s.task_space_id ELSE (` + businessCardSpace + `) END)::text=$8)
  AND ($9='' OR EXISTS(SELECT 1` + relatedWork + ` AND w.id=NULLIF($9,'')::uuid)) AND (NOT $10 OR k.card_title IS NOT NULL)
  AND ($11='' OR ($11='created' AND k.card_creator_user_id=$2) OR ($11='following' AND ` + webFollower + `))`

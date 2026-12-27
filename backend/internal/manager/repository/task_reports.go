@@ -297,6 +297,14 @@ func taskReportText(src reportSource, r service.TaskResult) string {
 			}
 		}
 	}
+	// Trigger notices already contain the bounded, redacted execution summary.
+	// A turn may produce useful results without delivering the task card. Preserve
+	// that distinction rather than dropping the actual group reply.
+	if src.trigger != nil && (outcome == "card_working" || outcome == "card_review" || outcome == "card_awaiting_files") {
+		if _, summary, ok := strings.Cut(src.text, "\n"); ok && strings.TrimSpace(summary) != "" {
+			preview += "\n本轮执行摘要：" + redactNoticeText(summary)
+		}
+	}
 	body["outcome"] = outcome
 	switch outcome {
 	case "completed", "card_superseded", "card_working", "card_awaiting_files", "card_review", "card_stopped":

@@ -2,7 +2,7 @@
 
 **输入来源增量（2026-11-17）**：Input 投影增加 delivery_mode、source_kind 和 report_id；内部 task_report 只发 input.updated，不冒充 user.message。一个 Turn 可关联多个已消费输入，公共 input_id 保留起始输入含义，全部输入由 input.updated 的 turn_id 关联。正文与兼容以[输入及回报设计](session-input-and-task-report.md)为准。
 
-状态：2026-11-16 完整协议设计及最小实现基线。当前已实现 user.message、input.updated、turn.updated、session.updated、session.requires_action、work_item.notice、agent.message、agent.tool_use、agent.tool_result 与连接级 stream.error；其余目录项尚未启用。可靠历史与 SSE 共用事件表，首版不发送临时文本 delta，不提供 Session.event_cursor；使用历史末页 resume_cursor 衔接实时流。14 个操作见[会话 API](session-api.md)，数据约束见[数据模型](../../docs/architecture/session-data-model.md)，实际运行见[说明](../../docs/operations/minimal-agent-runtime.md)。
+状态：2026-11-16 完整协议设计及最小实现基线。当前已实现 user.message、input.updated、turn.updated、session.created、session.updated、session.requires_action、work_item.notice、agent.message、agent.tool_use、agent.tool_result 与连接级 stream.error；其余目录项尚未启用。可靠历史与 SSE 共用事件表，首版不发送临时文本 delta，不提供 Session.event_cursor；使用历史末页 resume_cursor 衔接实时流。14 个操作见[会话 API](session-api.md)，数据约束见[数据模型](../../docs/architecture/session-data-model.md)，实际运行见[说明](../../docs/operations/minimal-agent-runtime.md)。
 
 **本文的 type 是按完整能力预先设计的类型目录，不是本期必须全部实现的清单。后续开发按实际功能需要，从这里查找并采用对应定义；只有启用的类型才需要实现、发布契约和验收。文档中列出类型，不表示服务已支持，也不要求先实现所有类型再交付。**
 
@@ -23,10 +23,13 @@
 | 输入状态 | `input.updated` | 可靠 |
 | 执行轮次状态 | `turn.updated` | 可靠 |
 | 等待用户确认 | `session.requires_action` | 可靠 |
+| 会话创建 | `session.created` | 可靠 |
 | 会话概况 | `session.updated` | 可靠 |
 | 执行错误 | `session.error` | 可靠 |
 | 实时文本增量 | `message.delta` | 仅实时 |
 | 当前流连接错误 | `stream.error` | 仅实时 |
+
+`session.created` 记录触发器或任务卡交接创建执行会话的事实，包含 `task_id`，触发器创建时还包含 `trigger_id`。它不是任务完成或新的用户消息；历史和 SSE 消费者必须接受此类型，并按事件序号继续读取。
 
 可靠事件可按游标续读，临时事件只在当前连接交付。普通工具、builtin MCP 和插件 MCP 共用 `agent.tool_use` / `agent.tool_result`，由 source 区分，不另设 MCP 专属 type。输入仍走 POST inputs，停止走 POST stop，默认直接执行获准工具。
 
