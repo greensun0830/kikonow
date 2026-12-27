@@ -14,7 +14,7 @@ import (
 // success and context admission are independent durable facts.
 func (s *Store) ProcessTriggerNotificationContexts(ctx context.Context) error {
 	// Pick up to 2 oldest pending items per conversation (capped at 50 total) so
-	// one group with a saturated input queue (>=100) can never fill the batch
+	// one group with a saturated input queue can never fill the batch
 	// and starve other workspaces' notification context writebacks.
 	rows, err := s.DB.QueryContext(ctx, `SELECT id FROM (
  SELECT id,created_at,row_number() OVER (PARTITION BY conversation_id ORDER BY created_at,id) AS rn
@@ -202,22 +202,25 @@ func (s *Store) admitNotificationContextTx(ctx context.Context, tx *sql.Tx, id s
 	if err = t.refresh(); err != nil {
 		return err
 	}
-	if t.state.Session.Execution.QueuedInputCount >= 100 {
+	if t.state.Session.Execution.QueuedInputCount >= service.ChatContextLimit {
 		return nil
 	}
 	limit, err := notificationHistoryLimit(ctx, tx, row.agent, "web")
 	if err != nil {
 		return err
 	}
-	if limit > 99-t.state.Session.Execution.QueuedInputCount {
-		limit = 99 - t.state.Session.Execution.QueuedInputCount
+	if limit > service.ChatContextLimit-1-t.state.Session.Execution.QueuedInputCount {
+		limit = service.ChatContextLimit - 1 - t.state.Session.Execution.QueuedInputCount
 	}
 	items, err := notificationWebHistory(ctx, tx, *row.group, row.boundary, seq, limit)
 	if err != nil {
 		return err
 	}
 	for _, item := range items {
-		body, e := webGroupInputText(ctx, tx, item)
+		if !usableWebGroupHistory(item) {
+			continue
+		}
+		prefix, e := webGroupInputPrefix(ctx, tx, item)
 		if e != nil {
 			return e
 		}
@@ -225,7 +228,7 @@ func (s *Store) admitNotificationContextTx(ctx context.Context, tx *sql.Tx, id s
 		if item.Kind != "user" {
 			kind = "system"
 		}
-		if _, e = insertNotificationContext(t, id, body, kind, row.epoch); e != nil {
+		if _, e = insertNoticeWithPrefix(t, id, item.Text, kind, row.epoch, prefix); e != nil {
 			return e
 		}
 	}
@@ -283,13 +286,17 @@ func notificationWebHistory(ctx context.Context, tx *sql.Tx, group string, bound
 // Context rows have notification provenance, never a fabricated human/channel
 // principal. The database prohibits this identity from triggering execution.
 func insertNotificationContext(t *sessionTx, notice, body, kind string, epoch int64) (service.Input, error) {
+	return insertNoticeWithPrefix(t, notice, body, kind, epoch, "")
+}
+func insertNoticeWithPrefix(t *sessionTx, notice, body, kind string, epoch int64, prefix string) (service.Input, error) {
 	disabled := false
 	v := service.Input{ID: service.NewID(), NotificationID: &notice, PrincipalType: "notification", SessionID: t.target.Session, Text: body, SourceKind: kind, DeliveryMode: "queue", Status: "queued", TriggerAgentLoop: &disabled, CreatedAt: time.Now().UTC()}
 	err := t.tx.QueryRowContext(t.ctx, `UPDATE manager_sessions SET last_input_seq=last_input_seq+1 WHERE id=$1 RETURNING last_input_seq`, v.SessionID).Scan(&v.Seq)
 	if err != nil {
 		return v, err
 	}
-	_, err = t.tx.ExecContext(t.ctx, `INSERT INTO manager_inputs(id,workspace_id,session_id,notification_id,admission_epoch,seq,text,source_kind,delivery_mode,trigger_agent_loop,context_state)VALUES($1,$2,$3,$4,$5,$6,$7,$8,'queue',false,'pending')`, v.ID, t.target.Workspace, v.SessionID, notice, epoch, v.Seq, v.Text, v.SourceKind)
+	_, err = t.tx.ExecContext(t.ctx, `INSERT INTO manager_inputs(id,workspace_id,session_id,notification_id,admission_epoch,seq,text,source_kind,delivery_mode,trigger_agent_loop,context_state,web_group_prefix)VALUES($1,$2,$3,$4,$5,$6,$7,$8,'queue',false,'pending',NULLIF($9,''))`, v.ID, t.target.Workspace, v.SessionID, notice, epoch, v.Seq, v.Text, v.SourceKind, prefix)
+	v.Text = prefix + v.Text
 	if err != nil {
 		return v, err
 	}

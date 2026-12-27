@@ -136,26 +136,6 @@ func TestAllSubcommandsProxyDispatch(t *testing.T) {
 			},
 		},
 		{
-			name:     "todo update",
-			args:     []string{"todo", "update", "--task-id", "t-1", "--expected-version", "3", "--instruction", "更新说明"},
-			wantPath: "/kiko-cli/todo/update",
-			check: func(t *testing.T, b map[string]any) {
-				if b["task_id"] != "t-1" || b["expected_version"] != "3" {
-					t.Fatalf("unexpected body: %#v", b)
-				}
-			},
-		},
-		{
-			name:     "trigger result",
-			args:     []string{"trigger", "result", "--notification-id", "n-1"},
-			wantPath: "/kiko-cli/trigger/result",
-			check: func(t *testing.T, b map[string]any) {
-				if b["notification_id"] != "n-1" {
-					t.Fatalf("unexpected body: %#v", b)
-				}
-			},
-		},
-		{
 			name:     "employee update binding",
 			args:     []string{"employee", "update", "--config-key", "capability_packages", "--version", "2", "--binding", `{"package_id":"p1","resource_type":"skill","action":"add","resource_id":"r1","resource_version_id":"v1"}`},
 			wantPath: "/kiko-cli/employee/update",
@@ -300,7 +280,6 @@ func TestTransportFailureEmitsCLIRecoveryForMutatingCommands(t *testing.T) {
 		wantTool    string
 		wantAction  string
 	}{
-		{[]string{"todo", "create", "--instruction", "整理周报"}, true, "kiko todo list", "query"},
 		{[]string{"schedule", "create", "--instruction", "每日巡检", "--schedule", `{"frequency":"daily","times":["09:00"]}`}, true, "kiko schedule list", "query"},
 		{[]string{"schedule", "update", "--schedule-id", "sched-1", "--enabled", "false"}, true, "kiko schedule list", "query"},
 		{[]string{"media", "video", "--prompt", "日出", "--request-key", "rk-1"}, true, "", "reply_text"},
@@ -364,7 +343,7 @@ func TestCLIHTTPRejectionsAndTemporaryFailures(t *testing.T) {
 			defer closeSrv()
 			env := map[string]string{EnvGrant: grant, EnvPort: port}
 			var out, stderr bytes.Buffer
-			exit := Run([]string{"todo", "list"}, nil, &out, &stderr, func(key string) (string, bool) {
+			exit := Run([]string{"schedule", "list"}, nil, &out, &stderr, func(key string) (string, bool) {
 				value, ok := env[key]
 				return value, ok
 			}, "dev")
@@ -386,11 +365,11 @@ func TestCLIRejectsTrailingAndOversizedJSONBeforeRequest(t *testing.T) {
 		stdin string
 		want  string
 	}{
-		{"json text", []string{"todo", "list", "--json", "{} trailing"}, "", "只允许一个 JSON 值"},
-		{"two values", []string{"todo", "list", "--json", "{} {}"}, "", "只允许一个 JSON 值"},
-		{"file", []string{"todo", "list", "--input-file", file}, "", "只允许一个 JSON 值"},
-		{"stdin", []string{"todo", "list", "--input-file", "-"}, "{} []", "只允许一个 JSON 值"},
-		{"oversize stdin", []string{"todo", "list", "--input-file", "-"}, "{}" + strings.Repeat(" ", 2<<20), "不能超过 2 MiB"},
+		{"json text", []string{"schedule", "list", "--json", "{} trailing"}, "", "只允许一个 JSON 值"},
+		{"two values", []string{"schedule", "list", "--json", "{} {}"}, "", "只允许一个 JSON 值"},
+		{"file", []string{"schedule", "list", "--input-file", file}, "", "只允许一个 JSON 值"},
+		{"stdin", []string{"schedule", "list", "--input-file", "-"}, "{} []", "只允许一个 JSON 值"},
+		{"oversize stdin", []string{"schedule", "list", "--input-file", "-"}, "{}" + strings.Repeat(" ", 2<<20), "不能超过 2 MiB"},
 		{"nested flag", []string{"schedule", "create", "--instruction", "巡检", "--schedule", "{} trailing"}, "", "只允许一个 JSON 值"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

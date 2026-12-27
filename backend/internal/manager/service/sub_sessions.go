@@ -9,11 +9,14 @@ import (
 )
 
 func (d *Delegation) subSession(ctx context.Context, scope DelegationScope, name string, a DelegationArgs) (any, error) {
-	if scope.WebGroup != nil || scope.Group && scope.Channel == nil {
+	if (scope.WebGroup != nil || scope.Group && scope.Channel == nil) && (scope.WebGroup == nil || name != "start_sub_session") {
 		return nil, Fail("resource_not_found", 404, "子会话不可见")
 	}
 	scope.CardOnly = true
 	if name == "start_sub_session" {
+		if a.ExpectedVersion != 0 {
+			return d.startPlannedCard(ctx, scope, a)
+		}
 		if !ValidID(a.TaskID) || !validText(a.Instruction) {
 			return nil, Fail("invalid_argument", 400, "请指定原任务和交接要求")
 		}
@@ -32,6 +35,9 @@ func (d *Delegation) subSession(ctx context.Context, scope DelegationScope, name
 		v, err := d.delegatedTaskTarget(ctx, scope, a)
 		if err != nil {
 			return nil, createErr
+		}
+		if v.PlanningState == "planned" {
+			return nil, Fail("task_not_started", 409, "请先查询待办，启动时只传 task_id 和最新 expected_version")
 		}
 		return map[string]any{"already_started": true, "task_id": v.TaskID, "sub_session_id": v.ID}, nil
 	}

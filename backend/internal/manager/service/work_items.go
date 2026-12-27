@@ -22,6 +22,8 @@ type WorkAssets interface {
 	GetWorkFile(context.Context, string, string, int64) ([]byte, error)
 }
 type WorkArguments struct {
+	DeferStart           bool          `json:"defer_start,omitempty"`
+	PlanningState        string        `json:"planning_state,omitempty"`
 	File                 *FileRef      `json:"file,omitempty"`
 	Files                []FileRef     `json:"files,omitempty"`
 	AttachmentIDs        []string      `json:"attachment_ids,omitempty"`

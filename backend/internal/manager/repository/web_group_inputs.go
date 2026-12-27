@@ -6,6 +6,7 @@ import (
 	"errors"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/unrealm-ai/kikonow/backend/internal/manager/service"
@@ -17,8 +18,6 @@ type webGroupJob struct {
 	admissionEpoch                              int64
 	agentEnabled                                bool
 }
-
-const webGroupQueueLimit = 100
 
 type webGroupInboxCursor struct {
 	createdAt *time.Time
@@ -40,7 +39,7 @@ const webGroupInboxCandidate = `SELECT n.id,n.group_id,m.workspace_id,m.created_
  JOIN manager_web_group_messages m ON m.id=n.message_id
  JOIN platform_web_groups g ON g.id=n.group_id
  JOIN platform_workspaces w ON w.id=g.workspace_id
- WHERE n.status='pending'
+ WHERE n.status='pending' AND (n.retry_at IS NULL OR n.retry_at<=now())
  AND ($1::timestamptz IS NULL OR (m.created_at,n.id)>($1,NULLIF($2,'')::uuid))
  AND NOT EXISTS(SELECT FROM manager_web_group_inbox p
   WHERE p.group_id=n.group_id AND p.agent_id=n.agent_id AND p.status='pending' AND p.message_seq<n.message_seq)
@@ -50,7 +49,7 @@ const webGroupInboxCandidate = `SELECT n.id,n.group_id,m.workspace_id,m.created_
   JOIN manager_inputs i ON i.session_id=s.id AND i.status='queued'
   WHERE c.web_group_id=n.group_id AND c.agent_id=n.agent_id
     AND c.web_group_epoch=n.group_epoch AND c.web_group_agent_epoch=n.agent_epoch
-  LIMIT 1 OFFSET $3
+  GROUP BY s.id HAVING count(*) >= $3 AND bool_or(i.trigger_agent_loop)
  ) THEN NOT ` + webGroupInboxAuthorized + ` ELSE true END
  ORDER BY m.created_at,n.id LIMIT 1 FOR SHARE OF g SKIP LOCKED FOR KEY SHARE OF w SKIP LOCKED`
 
@@ -81,7 +80,7 @@ func (s *Store) tryWebGroupInbox(ctx context.Context, after webGroupInboxCursor)
 	defer func() { _ = tx.Rollback() }() //nolint:errcheck // Commit owns success.
 	var job webGroupJob
 	var createdAt time.Time
-	err = tx.QueryRowContext(ctx, webGroupInboxCandidate, after.createdAt, after.id, webGroupQueueLimit-1).Scan(&job.id, &job.group, &job.workspace, &createdAt)
+	err = tx.QueryRowContext(ctx, webGroupInboxCandidate, after.createdAt, after.id, service.InputQueueLimit).Scan(&job.id, &job.group, &job.workspace, &createdAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return webGroupInboxCursor{}, false, nil
 	}
@@ -100,7 +99,7 @@ func (s *Store) tryWebGroupInbox(ctx context.Context, after webGroupInboxCursor)
 
 func (s *Store) processWebGroupJob(ctx context.Context, tx *sql.Tx, job webGroupJob) (bool, error) {
 	err := tx.QueryRowContext(ctx, `SELECT message_id,agent_id,sender_id,message_seq,group_epoch,agent_epoch,member_epoch
- FROM manager_web_group_inbox WHERE id=$1 AND status='pending' FOR UPDATE SKIP LOCKED`, job.id).
+ FROM manager_web_group_inbox WHERE id=$1 AND status='pending' AND (retry_at IS NULL OR retry_at<=now()) FOR UPDATE SKIP LOCKED`, job.id).
 		Scan(&job.message, &job.agent, &job.actor, &job.seq, &job.groupEpoch, &job.agentEpoch, &job.memberEpoch)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
@@ -108,6 +107,47 @@ func (s *Store) processWebGroupJob(ctx context.Context, tx *sql.Tx, job webGroup
 	if err != nil {
 		return false, err
 	}
+	// Keep the inbox lock across rollback. A local failure may have already
+	// created a session or inserted history. Never commit that partial work.
+	if _, err = tx.ExecContext(ctx, "SAVEPOINT web_group_admission"); err != nil {
+		return false, err
+	}
+	processed, err := s.admitWebGroupJob(ctx, tx, job)
+	if err == nil {
+		if !processed {
+			return false, nil
+		}
+		return true, tx.Commit()
+	}
+	var pg *pgconn.PgError
+	if errors.As(err, &pg) && pg.Code == "55P03" {
+		return false, err
+	}
+	if _, rollbackErr := tx.ExecContext(ctx, "ROLLBACK TO SAVEPOINT web_group_admission"); rollbackErr != nil {
+		return false, errors.Join(err, rollbackErr)
+	}
+	// Keep transient failures at the head of their own group/agent, even
+	// between polling passes. Only confirmed invalid input is terminal.
+	fatal := pg != nil && pg.Code == "23514" && pg.ConstraintName == "manager_inputs_text_check"
+	code := channelErrorCode(err)
+	if fatal {
+		code = "invalid_input_text"
+	}
+	_, updateErr := tx.ExecContext(ctx, `UPDATE manager_web_group_inbox SET
+ status=CASE WHEN $2 THEN 'rejected' ELSE 'pending' END, error_code=$3,reply_done=$2,
+ retry_at=CASE WHEN $2 THEN NULL ELSE clock_timestamp()+interval '30 seconds' END
+ WHERE id=$1 AND status='pending' AND input_id IS NULL`, job.id, fatal, code)
+	if updateErr != nil {
+		return false, errors.Join(err, updateErr)
+	}
+	if commitErr := tx.Commit(); commitErr != nil {
+		return false, commitErr
+	}
+	s.channelLog(ctx, "web_group.inbox_processing_failed", "inbox_id", job.id, "error_code", code, "deferred", !fatal)
+	return false, nil
+}
+
+func (s *Store) admitWebGroupJob(ctx context.Context, tx *sql.Tx, job webGroupJob) (bool, error) {
 	allowed, err := job.authorize(ctx, tx)
 	if err != nil {
 		return false, err
@@ -117,13 +157,13 @@ func (s *Store) processWebGroupJob(ctx context.Context, tx *sql.Tx, job webGroup
 		if err != nil {
 			return false, err
 		}
-		return true, tx.Commit()
+		return true, nil
 	}
 	t, err := s.webGroupSession(ctx, tx, job)
 	if err != nil {
 		return false, err
 	}
-	if t.state.Session.Execution.QueuedInputCount >= webGroupQueueLimit {
+	if t.state.TriggerQueueFull() {
 		return false, nil
 	}
 	if t.state.Conversation.Lifecycle != "active" {
@@ -133,7 +173,7 @@ func (s *Store) processWebGroupJob(ctx context.Context, tx *sql.Tx, job webGroup
 	if err = s.appendWebGroupJob(ctx, tx, t, job, 0); err != nil {
 		return false, err
 	}
-	return true, tx.Commit()
+	return true, nil
 }
 
 func (j *webGroupJob) authorize(ctx context.Context, tx *sql.Tx) (bool, error) {
@@ -204,7 +244,7 @@ func (s *Store) appendWebGroupJob(ctx context.Context, tx *sql.Tx, t *sessionTx,
 	if !enabled || limit < 0 {
 		limit = 0
 	}
-	if remaining := webGroupQueueLimit - 1 - t.state.Session.Execution.QueuedInputCount; remaining < limit {
+	if remaining := max(0, service.ChatContextLimit-t.state.Session.Execution.QueuedInputCount); remaining < limit {
 		limit = remaining
 	}
 	rows, err := tx.QueryContext(ctx, `SELECT `+webMessageColumns+` FROM (SELECT * FROM manager_web_group_messages WHERE group_id=$1 AND seq>$2 AND seq<$3 ORDER BY seq DESC LIMIT $4) recent ORDER BY seq`, j.group, floor, j.seq, limit)
@@ -229,9 +269,16 @@ func (s *Store) appendWebGroupJob(ctx context.Context, tx *sql.Tx, t *sessionTx,
 	}
 	items = append(items, current)
 	var trigger service.Input
+	var historyGap bool
 	for index, msg := range items {
 		isTrigger := index == len(items)-1
-		text, e := webGroupInputText(ctx, tx, msg)
+		// Old assistant/system messages were not subject to the user input
+		// limit. An invalid optional quotation must not reject the new request.
+		if !isTrigger && !usableWebGroupHistory(msg) {
+			historyGap = true
+			continue
+		}
+		prefix, e := webGroupInputPrefix(ctx, tx, msg)
 		if e != nil {
 			return e
 		}
@@ -239,7 +286,7 @@ func (s *Store) appendWebGroupJob(ctx context.Context, tx *sql.Tx, t *sessionTx,
 		if msg.Kind != "user" {
 			kind = "system"
 		}
-		input, e := t.InsertInput(service.Input{ID: service.NewID(), SessionID: t.target.Session, SubmittedBy: j.actor, Text: text, DeliveryMode: "queue", SourceKind: kind, Status: "queued", TriggerAgentLoop: &isTrigger, CreatedAt: time.Now().UTC()})
+		input, e := t.insertInput(service.Input{ID: service.NewID(), SessionID: t.target.Session, SubmittedBy: j.actor, Text: msg.Text, DeliveryMode: "queue", SourceKind: kind, Status: "queued", TriggerAgentLoop: &isTrigger, CreatedAt: time.Now().UTC()}, prefix)
 		if e != nil {
 			return e
 		}
@@ -253,18 +300,22 @@ func (s *Store) appendWebGroupJob(ctx context.Context, tx *sql.Tx, t *sessionTx,
 	if _, err = tx.ExecContext(ctx, `UPDATE manager_conversations SET web_group_boundary=$2 WHERE id=$1`, t.target.Conversation, j.seq); err != nil {
 		return err
 	}
-	if _, err = tx.ExecContext(ctx, `UPDATE manager_web_group_inbox SET status='accepted',conversation_id=$2,input_id=$3 WHERE id=$1`, j.id, t.target.Conversation, trigger.ID); err != nil {
+	if _, err = tx.ExecContext(ctx, `UPDATE manager_web_group_inbox SET status='accepted',retry_at=NULL,error_code=CASE WHEN $4 THEN 'history_input_unavailable' END,conversation_id=$2,input_id=$3 WHERE id=$1`, j.id, t.target.Conversation, trigger.ID, historyGap); err != nil {
 		return err
 	}
 	return t.SnapshotEvent()
 }
-func webGroupInputText(ctx context.Context, tx *sql.Tx, m service.WebGroupMessage) (string, error) {
+func usableWebGroupHistory(msg service.WebGroupMessage) bool {
+	return msg.Text != "" && utf8.RuneCountInString(msg.Text) <= 65536
+}
+
+func webGroupInputPrefix(ctx context.Context, tx *sql.Tx, m service.WebGroupMessage) (string, error) {
 	name := channelLabel(m.DisplayName)
 	if name == "" {
 		name = "群成员"
 	}
 	if m.Kind != "user" {
-		return "[系统消息]" + name + "：" + m.Text, nil
+		return "[系统消息]" + name + "：", nil
 	}
 	text := "[说话人=" + name + "]"
 	names := []string{}
@@ -281,11 +332,15 @@ func webGroupInputText(ctx context.Context, tx *sql.Tx, m service.WebGroupMessag
 	if len(names) > 0 {
 		text += "[被@人=" + strings.Join(names, ",") + "]"
 	}
-	return text + m.Text, nil
+	return text, nil
 }
 
 // Every input (including delegated tasks/reports) records the member generation.
-func (t *sessionTx) stampWebGroupInput(id string) error {
+func (t *sessionTx) stampWebGroupInput(v service.Input) error {
+	if v.NotificationID != nil {
+		return nil // The authorized notification has no member identity.
+	}
+	id := v.ID
 	if t.webGroupMemberEpoch != nil {
 		_, err := t.tx.ExecContext(t.ctx, `UPDATE manager_inputs SET web_group_member_epoch=$2 WHERE id=$1`, id, *t.webGroupMemberEpoch)
 		return err

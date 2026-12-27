@@ -211,7 +211,10 @@ func (c *reportReminderCalls) assertProviderRequests(t *testing.T, persisted, qu
 			t.Fatalf("unexpected legacy or retired chat tool %s", name)
 		}
 	}
-	for _, token := range []string{"kiko schedule", "kiko todo"} {
+	if strings.Contains(ordinarySystem, "kiko todo") {
+		t.Error("retired todo CLI in chat prompt")
+	}
+	for _, token := range []string{"kiko schedule"} {
 		if !strings.Contains(ordinarySystem, token) {
 			t.Errorf("ordinary chat prompt is missing managed CLI hint %q", token)
 		}

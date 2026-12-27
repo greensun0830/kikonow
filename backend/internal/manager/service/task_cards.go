@@ -9,8 +9,28 @@ import (
 	"unicode/utf8"
 )
 
+type CardFollower struct {
+	Kind string `json:"kind"`
+	ID   string `json:"id"`
+	Name string `json:"name,omitempty"`
+}
+
+type CardEvent struct {
+	Kind    string `json:"kind"`
+	At      string `json:"at,omitempty"`
+	Edition int    `json:"edition,omitempty"`
+	Text    string `json:"text,omitempty"`
+}
+
 // The edition identifies a delivery. Version orders changes to the same card.
 type TaskCard struct {
+	BusinessState       string                   `json:"business_state,omitempty"`
+	Creator             string                   `json:"creator,omitempty"`
+	Confirmer           string                   `json:"confirmer,omitempty"`
+	Followers           []CardFollower           `json:"followers,omitempty"`
+	Timeline            []CardEvent              `json:"timeline,omitempty"`
+	CanManage           bool                     `json:"can_manage,omitempty"`
+	SharedOnly          bool                     `json:"shared_only,omitempty"`
 	RelatedTaskID       string                   `json:"related_task_id,omitempty"`
 	Title               string                   `json:"title"`
 	Progress            *ReportedProgress        `json:"progress,omitempty"`
@@ -124,4 +144,31 @@ func (a WorkArguments) InitialSteps() []ProgressStep {
 		steps[i] = ProgressStep{ID: "step-" + strconv.Itoa(i+1), Label: strings.TrimSpace(label), Status: "pending"}
 	}
 	return steps
+}
+
+type CardFollowerChange struct {
+	Kind    string `json:"kind"`
+	ID      string `json:"id"`
+	Remove  bool   `json:"remove"`
+	Version int64  `json:"version,string"`
+}
+
+type cardAudienceStore interface {
+	CardCandidates(context.Context, string, string, string, string) ([]CardFollower, error)
+	ChangeCardFollower(context.Context, string, string, string, CardFollowerChange) error
+}
+
+func (s *Service) CardCandidates(ctx context.Context, w, actor, id, query string) ([]CardFollower, error) {
+	repo, ok := s.Store.(cardAudienceStore)
+	if !ok || !ValidID(id) || utf8.RuneCountInString(query) > 100 || strings.ContainsRune(query, 0) {
+		return nil, Fail("invalid_argument", 400, "查询条件无效")
+	}
+	return repo.CardCandidates(ctx, w, actor, id, strings.TrimSpace(query))
+}
+func (s *Service) ChangeCardFollower(ctx context.Context, w, actor, id string, v CardFollowerChange) error {
+	repo, ok := s.Store.(cardAudienceStore)
+	if !ok || !ValidID(id) || !ValidID(v.ID) || v.Version <= 0 || (v.Kind != "user" && v.Kind != "web_group" && v.Kind != "principal" && v.Kind != "channel_group") {
+		return Fail("invalid_argument", 400, "关注对象无效")
+	}
+	return repo.ChangeCardFollower(ctx, w, actor, id, v)
 }

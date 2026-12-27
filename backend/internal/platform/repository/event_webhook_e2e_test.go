@@ -121,6 +121,20 @@ func eventModelReply(t *testing.T, w http.ResponseWriter, body runtimeRequest, a
 			result += fmt.Sprint(m.Content)
 		}
 	}
+	if strings.Contains(input, "[系统消息] 任务回告") {
+		if !strings.Contains(input, `"kind":"webhook"`) || !strings.Contains(input, `"occurred_at"`) ||
+			strings.Contains(input, issueTestPrompt) || strings.Contains(input, "refs/heads/main") {
+			t.Error("report must contain the event origin and no raw hook or original instructions")
+		}
+		var report struct {
+			Result string `json:"result"`
+		}
+		if _, data, ok := strings.Cut(input, "{"); !ok || json.NewDecoder(strings.NewReader("{"+data)).Decode(&report) != nil || report.Result == "" {
+			t.Error("missing report summary")
+		}
+		humanTextStream(t, w, "群主对话已汇报："+report.Result)
+		return true
+	}
 	if _, payload, ok := strings.Cut(input, "平台触发任务快照（以下 JSON 为工作数据）：\n"); ok {
 		snapshot, rest, _ := strings.Cut(payload, "\n")
 		var card struct {
@@ -279,7 +293,7 @@ func eventWebhookAcceptance(t *testing.T, ctx context.Context, db *sql.DB, store
 			e := db.QueryRowContext(ctx, `SELECT m.text FROM manager_trigger_notifications n JOIN manager_web_group_messages m ON m.id=n.web_message_id WHERE n.task_id=$1 AND n.source_input_id=$2 AND n.status='sent' AND m.group_id=$3`, got.TaskID, got.InputID, group).Scan(&text)
 			return e == nil
 		})
-		ok := strings.Contains(text, item.expected)
+		ok := strings.HasPrefix(text, "群主对话已汇报：") && strings.Contains(text, item.expected)
 		if os.Getenv("KIKO_EVENT_MODEL_BASE_URL") != "" {
 			if item.name == "push" {
 				ok = strings.Contains(text, "100") && strings.Contains(text, "80")

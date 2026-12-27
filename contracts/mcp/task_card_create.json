@@ -1,5 +1,5 @@
 {
-  "description": "为用户已交办、尚无任务卡的新工作，在开工前建卡，不论之后由主对话直办还是转后台。返回稳定 task_id 和 plan_version；未提供步骤时为 \"0\"。不必先拟执行计划或验收标准。多个明确独立、需要分别推进和回告的对象分开建卡；续办原任务不另建。",
+  "description": "为用户已交办、尚无任务卡的新工作，在开工前建卡，不论之后由主对话直办还是转后台。返回稳定 task_id 和 plan_version；未提供步骤时为 \"0\"。不必先拟执行计划或验收标准。多个明确独立、需要分别推进和回告的对象分开建卡；续办原任务不另建。用户只要求记下待办、暂不执行时填 defer_start=true，保存后等用户明确启动。",
   "source": {
     "registration": "backend/internal/manager/mcp/workitems/http.go",
     "implementation": "backend/internal/manager/repository/work_items.go"
@@ -79,6 +79,77 @@
             }
           ]
         }
+      },
+      "defer_start": {
+        "type": "boolean",
+        "description": "设为 true 只保存待办，返回 planning_version，不开始执行。省略时按普通任务建卡，主对话可继续处理或转后台。"
+      },
+      "files": {
+        "type": "array",
+        "maxItems": 32,
+        "uniqueItems": true,
+        "items": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "input_attachment",
+                "project_file"
+              ],
+              "description": "文件来源类型：用户附件填 input_attachment（配 id），项目文件填 project_file（配 path）。"
+            },
+            "id": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 56,
+              "description": "使用回执返回的完整 ID。kind=project_file 时不传 id。"
+            },
+            "path": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4096,
+              "description": "仅 kind=project_file 使用项目内相对路径；其他种类不传 path。"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "oneOf": [
+            {
+              "required": [
+                "id"
+              ],
+              "properties": {
+                "kind": {
+                  "const": "input_attachment"
+                }
+              },
+              "not": {
+                "required": [
+                  "path"
+                ]
+              }
+            },
+            {
+              "required": [
+                "path"
+              ],
+              "properties": {
+                "kind": {
+                  "const": "project_file"
+                }
+              },
+              "not": {
+                "required": [
+                  "id"
+                ]
+              }
+            }
+          ]
+        },
+        "description": "仅 defer_start=true 可传。保存用户明确指定的附件或项目文件引用，留待启动时使用。"
       }
     }
   }

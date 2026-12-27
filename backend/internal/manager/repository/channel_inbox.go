@@ -213,53 +213,25 @@ func (s *Store) ProcessChannelInboxOne(ctx context.Context, m *service.Service, 
 	if ctx.Err() != nil {
 		return true, err
 	}
-	const maxInboxAttempts = 5
-	if _, rollbackErr := tx.ExecContext(ctx, `ROLLBACK TO SAVEPOINT channel_admission`); rollbackErr != nil {
-		// Already committed/closed (e.g. submitChannelInput returned a 5xx/DB error):
-		// still count attempts and dead-letter after maxInboxAttempts so a failing
-		// submission cannot permanently head-of-line block this chat/thread.
-		if errors.Is(rollbackErr, sql.ErrTxDone) {
-			if s.recordInboxSubmissionFailure(ctx, w, err, maxInboxAttempts) {
-				return true, nil
-			}
-			return false, err
+	if _, rollbackErr := tx.ExecContext(ctx, "ROLLBACK TO SAVEPOINT channel_admission"); rollbackErr != nil {
+		if !errors.Is(rollbackErr, sql.ErrTxDone) || w.Lease == "" {
+			return false, errors.Join(err, rollbackErr)
 		}
-		return false, errors.Join(err, rollbackErr)
-	}
-	// Transient PostgreSQL lock/serialization contention or submission timeouts
-	// defer without counting toward the permanent poison-pill rejection cap.
-	var attempts int
-	if isTransientInboxError(err) {
-		if deferErr := tx.QueryRowContext(ctx, `UPDATE manager_channel_inbox SET
- lease_token=NULL,
- lease_until=clock_timestamp()+interval '30 seconds',
- updated_at=clock_timestamp()
- WHERE id=$1 RETURNING process_attempts`, w.ID).Scan(&attempts); deferErr != nil {
-			return false, errors.Join(err, deferErr)
+		// Admission released the row before calling SubmitChannelInput. Reacquire
+		// only the original lease, never the lease of a replacement drainer.
+		if errors.Is(err, errInboxLeaseLost) {
+			return true, nil
 		}
-		if deferErr := tx.Commit(); deferErr != nil {
-			return false, errors.Join(err, deferErr)
+		step, cancel := context.WithTimeout(ctx, 2*time.Second)
+		defer cancel()
+		retryTx, beginErr := s.DB.BeginTx(step, nil)
+		if beginErr != nil {
+			return false, errors.Join(err, beginErr)
 		}
-		s.channelInboxLog(ctx, w, "channel.inbox_processing_failed", "error_code", channelErrorCode(err), "deferred", true, "attempts", attempts)
-		return true, nil
+		defer func() { _ = retryTx.Rollback() }() //nolint:errcheck // Committed by recordInboxFailure.
+		return s.recordInboxFailure(step, retryTx, w, err, true)
 	}
-	// Cap persistent non-lock failures so one poison-pill message cannot
-	// permanently head-of-line block an entire chat/thread inbox forever.
-	if deferErr := tx.QueryRowContext(ctx, `UPDATE manager_channel_inbox SET
- process_attempts=process_attempts+1,
- status=CASE WHEN process_attempts+1>=$2 THEN 'rejected' ELSE status END,
- error_code=CASE WHEN process_attempts+1>=$2 THEN 'inbox_processing_failed' ELSE error_code END,
- lease_token=NULL,
- lease_until=CASE WHEN process_attempts+1>=$2 THEN NULL ELSE clock_timestamp()+interval '30 seconds' END,
- updated_at=clock_timestamp()
- WHERE id=$1 RETURNING process_attempts`, w.ID, maxInboxAttempts).Scan(&attempts); deferErr != nil {
-		return false, errors.Join(err, deferErr)
-	}
-	if deferErr := tx.Commit(); deferErr != nil {
-		return false, errors.Join(err, deferErr)
-	}
-	s.channelInboxLog(ctx, w, "channel.inbox_processing_failed", "error_code", channelErrorCode(err), "deferred", attempts < maxInboxAttempts, "attempts", attempts)
-	return true, nil
+	return s.recordInboxFailure(ctx, tx, w, err, false)
 }
 
 func isTransientInboxError(err error) bool {
@@ -392,7 +364,7 @@ func (s *Store) submitChannelInput(ctx context.Context, m *service.Service, w in
 	if err := json.Unmarshal(w.History, &history); err != nil {
 		return err
 	}
-	channelCtx := service.WithChannelActor(ctx, service.ChannelActor{ID: w.Principal, Generation: w.Generation, NeedsContextReceipt: w.Kind == "group" && history.Enabled, InboxID: w.ID, ConfirmationOnly: w.confirmationOnly, Attachments: w.Attachments})
+	channelCtx := service.WithChannelActor(ctx, service.ChannelActor{ID: w.Principal, Generation: w.Generation, NeedsContextReceipt: w.Kind == "group" && history.Enabled, InboxID: w.ID, InboxLease: w.Lease, ConfirmationOnly: w.confirmationOnly, Attachments: w.Attachments})
 	input, replayed, err := m.SubmitChannelInput(channelCtx, w.Workspace, w.Conversation, w.Text)
 	if err != nil {
 		var e *service.Error
@@ -403,50 +375,20 @@ func (s *Store) submitChannelInput(ctx context.Context, m *service.Service, w in
 	}
 	s.channelInboxLog(ctx, w, "channel.input_persisted", "input_id", input.ID, "session_id", input.SessionID, "input_seq", input.Seq, "delivery_mode", input.DeliveryMode, "replayed", replayed, "submit_ms", time.Since(started).Milliseconds(),
 		"inbox_to_input_ms", max(0, time.Since(w.CreatedAt).Milliseconds()))
-	_, err = s.DB.ExecContext(ctx, `UPDATE manager_channel_inbox SET status='accepted',input_id=$3,lease_token=NULL,lease_until=NULL,updated_at=now() WHERE id=$1 AND lease_token=$2 AND status='processing'`, w.ID, w.Lease, input.ID)
+	if !replayed {
+		return nil
+	} // Already accepted atomically by acceptChannelInput.
+	_, err = s.DB.ExecContext(ctx, `UPDATE manager_channel_inbox SET status='accepted',input_id=$3,error_code=NULL,lease_token=NULL,lease_until=NULL,updated_at=now() WHERE id=$1 AND lease_token=$2 AND status='processing' AND lease_until>clock_timestamp()`, w.ID, w.Lease, input.ID)
 	return err
 }
 
-func (s *Store) recordInboxSubmissionFailure(ctx context.Context, w inboxWork, cause error, maxAttempts int) bool {
-	if w.ID == "" || w.Lease == "" {
-		return false
-	}
-	step, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
-	defer cancel()
-	var attempts int
-	if isTransientInboxError(cause) {
-		err := s.DB.QueryRowContext(step, `UPDATE manager_channel_inbox SET
- lease_token=NULL,
- lease_until=clock_timestamp()+interval '30 seconds',
- updated_at=clock_timestamp()
- WHERE id=$1 AND lease_token=$2 AND status='processing' RETURNING process_attempts`, w.ID, w.Lease).Scan(&attempts)
-		if err != nil {
-			return false
-		}
-		s.channelInboxLog(step, w, "channel.inbox_submission_failed", "error_code", channelErrorCode(cause), "deferred", true, "attempts", attempts)
-		return true
-	}
-	err := s.DB.QueryRowContext(step, `UPDATE manager_channel_inbox SET
- process_attempts=process_attempts+1,
- status=CASE WHEN process_attempts+1>=$3 THEN 'rejected' ELSE status END,
- error_code=CASE WHEN process_attempts+1>=$3 THEN 'inbox_processing_failed' ELSE error_code END,
- lease_token=NULL,
- lease_until=CASE WHEN process_attempts+1>=$3 THEN NULL ELSE clock_timestamp()+interval '30 seconds' END,
- updated_at=clock_timestamp()
- WHERE id=$1 AND lease_token=$2 AND status='processing' RETURNING process_attempts`, w.ID, w.Lease, maxAttempts).Scan(&attempts)
-	if err != nil {
-		return false
-	}
-	s.channelInboxLog(step, w, "channel.inbox_submission_failed", "error_code", channelErrorCode(cause), "deferred", attempts < maxAttempts, "attempts", attempts)
-	return true
-}
 func (s *Store) finishChannelFailure(ctx context.Context, w inboxWork, code string) error {
 	tx, e := s.DB.BeginTx(ctx, nil)
 	if e != nil {
 		return e
 	}
 	defer func() { _ = tx.Rollback() }() //nolint:errcheck // Preserve operation error.
-	result, e := tx.ExecContext(ctx, `UPDATE manager_channel_inbox SET status='rejected',error_code=$3,updated_at=now() WHERE id=$1 AND lease_token=$2 AND status='processing'`, w.ID, w.Lease, code)
+	result, e := tx.ExecContext(ctx, `UPDATE manager_channel_inbox SET status='rejected',error_code=$3,updated_at=now() WHERE id=$1 AND lease_token=$2 AND status='processing' AND lease_until>clock_timestamp()`, w.ID, w.Lease, code)
 	if e != nil {
 		return e
 	}
@@ -484,6 +426,12 @@ func channelTriggerMatches(raw []byte, text string, mentioned bool) (bool, error
 	if err := trigger.ValidateText(text); err != nil {
 		return false, err
 	}
+	return matchGroupRules(raw, text, mentioned)
+}
+
+// The IM payload budget is in bytes. Web group admission already validated
+// its own character limit, so use the same matcher without the IM byte limit.
+func matchGroupRules(raw []byte, text string, mentioned bool) (bool, error) {
 	var rule struct {
 		Mention  bool     `json:"mention"`
 		Keywords []string `json:"keywords"`

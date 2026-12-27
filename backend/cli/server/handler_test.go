@@ -49,7 +49,7 @@ func TestGrantEncodeDecode(t *testing.T) {
 	now := time.Now()
 	raw := EncodeGrant(testSecret, Grant{
 		Identity: testIdentity(),
-		Scopes:   []string{ScopeSchedule, ScopeTodo},
+		Scopes:   []string{ScopeSchedule},
 		Mode:     "chat",
 		Until:    now.Add(10 * time.Minute).Unix(),
 	})
@@ -57,7 +57,7 @@ func TestGrantEncodeDecode(t *testing.T) {
 		t.Fatal("expected non-empty grant")
 	}
 	got, ok := DecodeGrant(testSecret, raw, now)
-	if !ok || !slices.Equal(got.Scopes, []string{ScopeSchedule, ScopeTodo}) || got.Identity.InputID != testInputID {
+	if !ok || !slices.Equal(got.Scopes, []string{ScopeSchedule}) || got.Identity.InputID != testInputID {
 		t.Fatalf("unexpected decoded grant: ok=%v got=%#v", ok, got)
 	}
 	if _, ok := DecodeGrant(testSecret, raw+"x", now); ok {
@@ -99,7 +99,7 @@ func TestResolveScopesProfiles(t *testing.T) {
 		Configuration:              manager.Configuration{Capabilities: caps},
 	}
 	scopes := ResolveScopes(chatCfg, true)
-	for _, want := range []string{ScopeSchedule, ScopeTodo, ScopeTriggerResult, ScopeEmployeeSelf, ScopeGroupHistory, ScopeImage, ScopeImageEdit, ScopeVideo, ScopeXhsComment, ScopeXhsNote} {
+	for _, want := range []string{ScopeSchedule, ScopeEmployeeSelf, ScopeGroupHistory, ScopeImage, ScopeImageEdit, ScopeVideo, ScopeXhsComment, ScopeXhsNote} {
 		if !slices.Contains(scopes, want) {
 			t.Fatalf("expected scope %q in %v", want, scopes)
 		}
@@ -122,7 +122,7 @@ func TestResolveScopesProfiles(t *testing.T) {
 		t.Fatalf("expected employee_full for KIKO assistant, got %v", got)
 	}
 
-	// TaskSpace trigger task gets space_history, no schedule/todo/group_history, no xhs_note
+	// TaskSpace trigger task gets space_history, no schedule/group_history, no xhs_note
 	spaceTaskCfg := manager.HarnessConfig{
 		Mode:        "task",
 		WorkRole:    "ordinary",

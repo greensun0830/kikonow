@@ -110,7 +110,7 @@ func TestFeishuReplyAfterSameActorSteerKeepsToolCatalogue(t *testing.T) {
 		}
 		return code, string(raw)
 	}
-	if code, body := callCLI("list_todos", `{}`); code != http.StatusOK || !strings.Contains(body, `"items"`) {
+	if code, body := callCLI("list_todos", `{}`); code != http.StatusBadRequest {
 		t.Fatal(code, body)
 	}
 	const schedule = `{"instruction":"repeat the reminder","schedule":{"frequency":"daily","times":["08:30"],"timezone":"UTC"}}`

@@ -112,8 +112,8 @@ func routeTimeout(group, action string) time.Duration {
 
 func (s *Server) dispatch(ctx context.Context, cfg manager.HarnessConfig, actor string, grant Grant, group, action string, rawArgs []byte) (any, int) {
 	switch group {
-	case "schedule", "todo", "trigger":
-		return s.handleDelegation(ctx, cfg, grant, group, action, rawArgs)
+	case "schedule":
+		return s.handleDelegation(ctx, cfg, grant, action, rawArgs)
 	case "employee":
 		return s.handleEmployee(ctx, cfg, actor, grant, action, rawArgs)
 	case "group-history":

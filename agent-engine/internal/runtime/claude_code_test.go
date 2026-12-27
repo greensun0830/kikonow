@@ -219,7 +219,16 @@ type recordedEvent struct {
 	fields map[string]any
 }
 
+func (m *memoryEventSink) ChannelFinal(ctx context.Context, w repository.Work, t repository.Turn, fields map[string]any, parts []repository.ChannelParagraph) error {
+	m.parts = append(m.parts, parts...)
+	if fields == nil {
+		return nil
+	}
+	return m.Event(ctx, w, t, "agent.message", fields)
+}
+
 type memoryEventSink struct {
+	parts  []repository.ChannelParagraph
 	events []recordedEvent
 }
 

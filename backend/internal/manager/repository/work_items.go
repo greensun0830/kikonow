@@ -117,7 +117,7 @@ func (s *Store) WorkTool(ctx context.Context, scope service.WorkScope, op string
 		arg.FileID = arg.File.ID
 		op = "read_task_artifact"
 	}
-	if err := normalizeSupplementCardArgs(op, &arg); err != nil {
+	if err := normalizeCardArgs(op, &arg); err != nil {
 		return nil, err
 	}
 	timing := service.TaskCardTimingFrom(ctx)
@@ -178,7 +178,13 @@ func (s *Store) WorkTool(ctx context.Context, scope service.WorkScope, op string
 	return nil, service.Fail("invalid_work_operation", 400, "任务卡工具操作无效")
 }
 
-func normalizeSupplementCardArgs(op string, arg *service.WorkArguments) error {
+func normalizeCardArgs(op string, arg *service.WorkArguments) error {
+	if op == "create_task" {
+		if !arg.DeferStart && len(arg.Files)+len(arg.AttachmentIDs)+len(arg.AttachmentPaths) > 0 {
+			return service.Fail("invalid_card", 400, "只可为新建的待办保存附件")
+		}
+		return normalizeCardFiles(arg)
+	}
 	if op != "supplement_card" {
 		return nil
 	}
@@ -201,6 +207,10 @@ func normalizeSupplementCardArgs(op string, arg *service.WorkArguments) error {
 			}
 		}
 	}
+	return normalizeCardFiles(arg)
+}
+
+func normalizeCardFiles(arg *service.WorkArguments) error {
 	if arg.Files != nil {
 		if len(arg.AttachmentIDs)+len(arg.AttachmentPaths) != 0 {
 			return service.Fail("invalid_file_ref", 400, "不要同时使用新旧文件字段")

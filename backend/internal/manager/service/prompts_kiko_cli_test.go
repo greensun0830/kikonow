@@ -10,7 +10,7 @@ func TestApplyHarnessPromptInjectsKikoCLIScopes(t *testing.T) {
 		Mode:               "chat",
 		ChatPromptSections: true,
 		KikoCLIGrant:       "signed.grant",
-		KikoCLIScopes:      []string{"schedule", "todo", "employee_self", "group_history", "image"},
+		KikoCLIScopes:      []string{"schedule", "employee_self", "group_history", "image"},
 		Employee:           EmployeePrompt{Name: "小蓝", Role: "运营"},
 	}
 	ApplyHarnessPrompt(&chat)
@@ -18,12 +18,12 @@ func TestApplyHarnessPromptInjectsKikoCLIScopes(t *testing.T) {
 		t.Fatal("expected ChatTurnInstruction")
 	}
 	got := *chat.ChatTurnInstruction
-	for _, want := range []string{"kiko schedule", "kiko todo", "kiko employee get|resources|update", "kiko group-history", "kiko media", "`image`"} {
+	for _, want := range []string{"kiko schedule", "kiko employee get|resources|update", "kiko group-history", "kiko media", "`image`"} {
 		if !strings.Contains(got, want) {
 			t.Fatalf("expected %q in chat turn instruction:\n%s", want, got)
 		}
 	}
-	for _, unwanted := range []string{"kiko xhs", "kiko space-history", "kiko trigger", "edit-image", "video", "ffmpeg", "create"} {
+	for _, unwanted := range []string{"kiko todo", "kiko xhs", "kiko space-history", "kiko trigger", "edit-image", "video", "ffmpeg", "create"} {
 		if strings.Contains(got, unwanted) && unwanted != "create" {
 			t.Fatalf("did not expect unauthorized %q in chat turn instruction:\n%s", unwanted, got)
 		}

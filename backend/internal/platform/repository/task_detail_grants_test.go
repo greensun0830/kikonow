@@ -178,6 +178,7 @@ func TestTaskDetailTriggerGrantRequiresExactPublishedTarget(t *testing.T) {
 	if err := store.MaterializeTriggerNotifications(ctx); err != nil {
 		t.Fatal(err)
 	}
+	finishGroupReport(t, store, input, conv, "公开回告")
 	issue := manager.TaskDetailIssue{Destination: manager.TaskDetailDestination{
 		WorkspaceID: w, ConversationID: conv, Channel: "web", ChatType: "group",
 	}}

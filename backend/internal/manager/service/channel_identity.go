@@ -7,6 +7,7 @@ import "context"
 type ChannelActor struct {
 	Attachments         []Attachment
 	InboxID             string
+	InboxLease          string `json:"-"`
 	ConfirmationOnly    bool
 	NeedsContextReceipt bool
 	ID                  string

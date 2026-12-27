@@ -1,5 +1,5 @@
 {
-  "description": "按任务卡 ID 补充或修改主聊直办、后台执行中的同一件事。只提交本次变化，系统按卡片状态续当前版或开新版，并保留未变的要求。待确认不绕过原确认；受理不表示已执行。",
+  "description": "仅创建人按任务卡 ID 补充要求。未启动待办只补充要求或同对话的附件，返回新的 planning_version，不启动。跨对话补充仍交给当前经办，不能自动转移附件。只提交本次变化，系统按卡片状态续当前版或开新版，并保留未变的要求。待确认不绕过原确认；受理不表示已执行。",
   "source": {
     "registration": "backend/internal/manager/mcp/workitems/http.go",
     "implementation": "backend/internal/manager/repository/work_items.go"
@@ -164,6 +164,11 @@
           ]
         },
         "description": "仅选本次所需、由当前用户通过结构化引用提供的文件。用户附件用 input_attachment + 完整 ID；用户选中的项目文件用 project_file + 相对路径。不猜 ID 或路径。"
+      },
+      "expected_version": {
+        "type": "string",
+        "pattern": "^[1-9][0-9]*$",
+        "description": "仅操作未启动待办时传最新 planning_version，防止误操作已变更或已启动的任务。"
       }
     }
   }

@@ -10,14 +10,18 @@ export interface EventPage extends Page<SessionEvent> { resume_cursor: string | 
 const base = (w: string) => `/workspaces/${encodeURIComponent(w)}`;
 const sessionPath = (w: string, s: string) => `${base(w)}/sessions/${encodeURIComponent(s)}`;
 const query = (p: Record<string, string>) => new URLSearchParams(p).toString();
+function readSignal(signal?: AbortSignal) {
+  const timeout = AbortSignal.timeout(20000);
+  return signal ? AbortSignal.any([signal, timeout]) : timeout;
+}
 export const managerApi = {
   direct: (w: string, agent: string, signal?: AbortSignal) => platformRequest<Conversation>(`${base(w)}/conversations/web-direct`, { ...post({ agent_id: agent }), ...(signal ? { signal } : {}) }),
   conversations: (w: string, cursor = '', signal?: AbortSignal, source?: 'workspace_mcp') => platformRequest<Page<Conversation>>(`${base(w)}/conversations?${query({ limit: '50', ...(source ? {source} : {}), ...(cursor ? { cursor } : {}) })}`, { ...(signal ? { signal } : {}) }),
   conversation: (w: string, id: string, signal?: AbortSignal) => platformRequest<Conversation>(`${base(w)}/conversations/${encodeURIComponent(id)}`, { ...(signal ? { signal } : {}) }),
   createChat: (w: string, conversation: string, text: string, key: string, signal?: AbortSignal, paths: string[] = [], ids: string[] = []) => platformRequest<ManagerSession>(`${base(w)}/sessions`, { ...post({ conversation_id: conversation, mode: 'chat', input: { text, ...(paths.length ? {attachment_paths:paths}: {}), ...(ids.length ? {attachment_ids:ids}: {}) } }), headers: { 'Idempotency-Key': key }, ...(signal ? { signal } : {}) }),
-  session: (w: string, id: string, signal?: AbortSignal) => platformRequest<ManagerSession>(sessionPath(w, id), { ...(signal ? { signal } : {}) }),
+  session: (w: string, id: string, signal?: AbortSignal) => platformRequest<ManagerSession>(sessionPath(w, id), { signal: readSignal(signal) }),
   tasks: (w: string, conversation: string, cursor = '', signal?: AbortSignal) => platformRequest<Page<ManagerSession>>(`${base(w)}/sessions?${query({ conversation_id: conversation, mode: 'task', limit: '50', ...(cursor ? { cursor } : {}) })}`, { ...(signal ? { signal } : {}) }),
-  history: (w: string, id: string, cursor = '', signal?: AbortSignal, turn = '') => platformRequest<EventPage>(`${sessionPath(w, id)}/events?${query({ direction: 'backward', limit: '50', ...(cursor ? { cursor } : {}), ...(turn ? { turn_id: turn } : {}) })}`, { ...(signal ? { signal } : {}) }),
+  history: (w: string, id: string, cursor = '', signal?: AbortSignal, turn = '') => platformRequest<EventPage>(`${sessionPath(w, id)}/events?${query({ direction: 'backward', limit: '50', ...(cursor ? { cursor } : {}), ...(turn ? { turn_id: turn } : {}) })}`, { signal: readSignal(signal) }),
   streamURL: (w: string, id: string, cursor: string, turn = '') => `/api/v1${sessionPath(w, id)}/events/stream?${query({ after: cursor, ...(turn ? { turn_id: turn } : {}) })}`,
   input: (w: string, id: string, text: string, key: string, signal?: AbortSignal, deliveryMode: 'steer' | 'queue' = 'steer', paths: string[] = [], ids: string[] = [], focus?: import('./tasks').CardFocus) => platformRequest(`${sessionPath(w, id)}/inputs`, { ...post({ text, delivery_mode: deliveryMode, ...(focus ? {focus} : {}), ...(paths.length ? {attachment_paths:paths}: {}), ...(ids.length ? {attachment_ids:ids}: {}) }), headers: { 'Idempotency-Key': key }, ...(signal ? { signal } : {}) }),
   confirm: (w: string, id: string, requestID: string, confirmed: boolean) => platformRequest(`${sessionPath(w, id)}/inputs`, { ...post({ confirmation: { request_id: requestID, confirmed } }), headers: { 'Idempotency-Key': requestID } }),

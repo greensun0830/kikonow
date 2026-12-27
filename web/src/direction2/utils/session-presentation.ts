@@ -57,7 +57,22 @@ const cardStateKeys: Record<'working' | 'awaiting_files' | 'review' | 'delivered
   delivered: 'chat.cardState.delivered',
   stopped: 'common.state.cancelled',
 };
+export function taskDisplayTitle(task: TaskRecord) {
+  if (task.card?.shared_only && task.source.kind === 'trigger') return t('tasks.audience.triggerTask');
+  return task.card?.title || task.title || t('tasks.shared.untitledTask');
+}
+
 export function taskCardState(task: TaskRecord) {
+  const business = task.card?.business_state;
+  if (business) {
+    const reason = task.execution.block_reason;
+    return {
+      state: business, label: t(`tasks.business.${business}`),
+      showProgress: !!task.reported_progress,
+      message: business === 'confirmation' ? t('chat.taskCard.waitingConfirmationHint')
+        : business === 'blocked' && reason ? sessionStatus(reason) : '',
+    };
+  }
   const { execution, latest_turn: turn, reported_progress: progress } = task;
   const pending = execution.required_actions?.[0];
   let state = execution.state;

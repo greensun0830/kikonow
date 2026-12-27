@@ -1,22 +1,17 @@
 import fs from 'node:fs';
 import { names, modelToolArgs, toolName } from './fixtures.mjs';
 
-const groups = ['todo', 'schedule', 'trigger'];
-const operations = groups.flatMap(group => {
-  const docs = JSON.parse(fs.readFileSync(new URL(`../../backend/cli/client/docs/${group}.json`, import.meta.url)));
-  return docs.actions.map(doc => ({
-    group, doc,
-    name: group === 'trigger' ? 'get_trigger_run_result' : `task_card_${group}_${doc.action}`,
-  }));
-});
+const docs = JSON.parse(fs.readFileSync(new URL('../../backend/cli/client/docs/schedule.json', import.meta.url)));
+const operations = docs.actions.map(doc => ({
+  group: 'schedule', doc, name: `task_card_schedule_${doc.action}`,
+}));
 export const cliOperations = new Map(operations.map(op => [op.name, op]));
 
 export function cliScopes(fixture) {
-  if (fixture.reportOnly) return { planning: false, trigger: false };
+  if (fixture.reportOnly) return { planning: false };
   const expected = fixture.expectedTools ?? [fixture.expectedTool];
   return {
-    planning: expected.some(name => ['todo','schedule'].includes(cliOperations.get(name)?.group)),
-    trigger: fixture.group === true,
+    planning: expected.some(name => cliOperations.has(name)),
   };
 }
 
@@ -67,7 +62,7 @@ export function decodeCLI(command, fixture) {
     const [bin, group, action, ...flags] = words(heredoc?.[1] ?? command.trim());
     const op = operations.find(x => x.group === group && x.doc.action === action);
     const scopes = cliScopes(fixture);
-    if (bin !== 'kiko' || !op || !(group === 'trigger' ? scopes.trigger : scopes.planning)) throw Error('cli_not_exposed');
+    if (bin !== 'kiko' || !op || !scopes.planning) throw Error('cli_not_exposed');
     if (flags.length === 1 && ['--help','-h'].includes(flags[0]) && !heredoc) {
       const {description, usage, fields, output_hint} = op.doc;
       return {name: op.name, args: {}, help: [description, ...usage, ...fields.map(f => `--${f.flag} (${f.json_key}): ${f.description}`), output_hint].join('\n')};

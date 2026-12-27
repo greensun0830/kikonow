@@ -1,6 +1,6 @@
 # KIKO 自有 MCP 工具契约
 
-本目录存放 KIKO 自有 MCP 工具面向模型的唯一契约定义（每个工具一个 `<tool_name>.json`），由 `spec.go` / `wire.go` 编译期嵌入并提供固定投影。已迁至平台受管 CLI（`kiko`）的 29 个低频业务操作不再作为 MCP 暴露，其模型侧帮助契约统一维护在 [`backend/cli/client/docs/`](../../backend/cli/client/docs/)（`generate_image.json` / `edit_image.json` / `generate_video.json` 仅保留用于官方插件目录元数据与版本哈希）。整体边界见 [模型上下文契约](../../docs/architecture/model-context-contracts.md)。
+本目录存放 KIKO 自有 MCP 工具面向模型的唯一契约定义（每个工具一个 `<tool_name>.json`），由 `spec.go` / `wire.go` 编译期嵌入并提供固定投影。[手动待办](../../backend/docs/chat-planned-tasks.md)使用现有任务卡工具。已迁至平台受管 CLI（`kiko`）的低频业务操作不再作为 MCP 暴露，其模型侧帮助契约统一维护在 [`backend/cli/client/docs/`](../../backend/cli/client/docs/)（`generate_image.json` / `edit_image.json` / `generate_video.json` 仅保留用于官方插件目录元数据与版本哈希）。整体边界见 [模型上下文契约](../../docs/architecture/model-context-contracts.md)。
 
 ## 文件结构
 

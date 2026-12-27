@@ -71,18 +71,16 @@ func appendTurnBlock(cfg *HarnessConfig, block string) {
 func kikoCLIPromptScopes(scopes []string) prompts.KikoCLIScopes {
 	has := func(s string) bool { return slices.Contains(scopes, s) }
 	return prompts.KikoCLIScopes{
-		Schedule:      has("schedule"),
-		Todo:          has("todo"),
-		TriggerResult: has("trigger_result"),
-		EmployeeSelf:  has("employee_self"),
-		EmployeeFull:  has("employee_full"),
-		GroupHistory:  has("group_history"),
-		SpaceHistory:  has("space_history"),
-		Image:         has("image"),
-		ImageEdit:     has("image_edit"),
-		Video:         has("video"),
-		XhsComment:    has("xhs_comment"),
-		XhsNote:       has("xhs_note"),
+		Schedule:     has("schedule"),
+		EmployeeSelf: has("employee_self"),
+		EmployeeFull: has("employee_full"),
+		GroupHistory: has("group_history"),
+		SpaceHistory: has("space_history"),
+		Image:        has("image"),
+		ImageEdit:    has("image_edit"),
+		Video:        has("video"),
+		XhsComment:   has("xhs_comment"),
+		XhsNote:      has("xhs_note"),
 	}
 }
 

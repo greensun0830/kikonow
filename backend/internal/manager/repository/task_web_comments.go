@@ -169,7 +169,7 @@ func (s *Store) AddWebCardComment(ctx context.Context, w, actor, id, key, body s
 	v.WaitingConfirmation, _ = receipt["waiting_confirmation"].(bool)
 	input, _ := receipt["input_id"].(string)
 	if current == nil && !v.WaitingConfirmation {
-		input, err = s.queueInlineWebCardComment(ctx, tx, w, id, origin, body)
+		input, err = s.queueInlineCardSupplement(ctx, tx, w, id, origin, body)
 		if err != nil {
 			return v, err
 		}
@@ -183,7 +183,7 @@ func (s *Store) AddWebCardComment(ctx context.Context, w, actor, id, key, body s
 	return v, tx.Commit()
 }
 
-func (s *Store) queueInlineWebCardComment(ctx context.Context, tx *sql.Tx, w, id, origin, body string) (string, error) {
+func (s *Store) queueInlineCardSupplement(ctx context.Context, tx *sql.Tx, w, id, origin, body string) (string, error) {
 	var locked string
 	err := tx.QueryRowContext(ctx, `SELECT s.id FROM manager_sessions s JOIN manager_conversations c ON c.id=s.conversation_id
  WHERE s.id=$1 AND s.workspace_id=$2 AND s.mode='chat' AND s.lifecycle='active' AND c.lifecycle='active'
@@ -210,9 +210,12 @@ func (s *Store) queueInlineWebCardComment(ctx context.Context, tx *sql.Tx, w, id
 	}
 	input := service.NewID()
 	text := prompts.Fill("input/task-card-control-supplement", map[string]string{"changes": body})
+	if body == "" {
+		text = prompts.Text("input/task-card-control-delivery")
+	}
 	result, err := tx.ExecContext(ctx, `WITH seq AS (UPDATE manager_sessions SET last_input_seq=last_input_seq+1 WHERE id=$1 RETURNING last_input_seq)
- INSERT INTO manager_inputs(id,workspace_id,session_id,submitted_by,channel_principal_id,channel_generation,admission_epoch,seq,text,source_kind,delivery_mode,trigger_agent_loop,focus_task_id,card_control_supplement,attachments)
- SELECT $2,i.workspace_id,i.session_id,i.submitted_by,i.channel_principal_id,i.channel_generation,i.admission_epoch,seq.last_input_seq,$4,'system','queue',true,k.id,true,'[]'
+ INSERT INTO manager_inputs(id,workspace_id,session_id,submitted_by,channel_principal_id,channel_generation,web_group_member_epoch,admission_epoch,seq,text,source_kind,delivery_mode,trigger_agent_loop,focus_task_id,card_control_supplement,attachments)
+ SELECT $2,i.workspace_id,i.session_id,i.submitted_by,i.channel_principal_id,i.channel_generation,i.web_group_member_epoch,i.admission_epoch,seq.last_input_seq,$4,'system','queue',true,k.id,true,'[]'
  FROM manager_tasks k JOIN manager_inputs i ON i.id=k.source_chat_input_id JOIN platform_agents a ON a.id=k.agent_id CROSS JOIN seq
  WHERE k.id=$3 AND i.session_id=$1 AND a.enabled AND a.admission_epoch=i.admission_epoch AND manager_input_actor_allowed(i.id)`, origin, input, id, text)
 	if err != nil {

@@ -59,6 +59,7 @@ const chat: Record<keyof typeof zh, string> = {
   // Session SSE stream
   'stream.error.refreshFailed': 'Failed to refresh status',
   'stream.reconnecting': 'Connection interrupted, reconnecting',
+  'stream.polling': 'Live updates are unavailable. Refreshing history periodically. Reload to reconnect.',
   'stream.stopped': 'Subscription stopped',
   'stream.error.cannotRecover': 'Unable to restore connection',
   'stream.error.missingEventCursor': 'Reliable event is missing a resume cursor',

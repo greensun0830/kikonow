@@ -6,7 +6,7 @@ import (
 )
 
 func TestTriggerNotificationEndedTurnWithUnknownActivity(t *testing.T) {
-	db, store, _, _, _, _, input := triggerNoticeFixture(t)
+	db, store, _, _, _, conv, input := triggerNoticeFixture(t)
 	ctx := t.Context()
 	endNoticeExecution(t, db, input)
 	const session = " WHERE id=(SELECT session_id FROM manager_inputs WHERE id=$1)"
@@ -55,7 +55,7 @@ func TestTriggerNotificationEndedTurnWithUnknownActivity(t *testing.T) {
 	var status, resultStatus, body, contextStatus string
 	channelTestRequire(t, db.QueryRow("SELECT status,result_status,text,context_status FROM manager_trigger_notifications WHERE source_input_id=$1", input).
 		Scan(&status, &resultStatus, &body, &contextStatus))
-	if status != "sent" || resultStatus != "completed" || contextStatus != "admitted" ||
+	if status != "reporting" || resultStatus != "completed" || contextStatus != "admitted" ||
 		!strings.Contains(body, "public result") || !strings.Contains(body, "后台活动状态尚未核实") ||
 		!strings.Contains(body, "不代表整项任务完成") || strings.Contains(body, "private thought") ||
 		strings.Contains(body, "token=secret") || strings.Contains(body, "/Users/") {
@@ -63,6 +63,7 @@ func TestTriggerNotificationEndedTurnWithUnknownActivity(t *testing.T) {
 	}
 	channelTestRequire(t, store.MaterializeTriggerNotifications(ctx))
 	setSession("background_process_count=0,block_reason=NULL")
+	finishGroupReport(t, store, input, conv, body)
 	channelTestRequire(t, store.MaterializeTriggerNotifications(ctx))
 	var count int
 	var delivered string

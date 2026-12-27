@@ -325,7 +325,16 @@ func TestInputTriggerDefaultsAndSourceConstraints(t *testing.T) {
 }
 
 func TestInputTriggerMigrationPreservesOldInputs(t *testing.T) {
-	db, _, _ := triggerFixture(t)
+	// Upgrade the schema which actually preceded trigger_agent_loop. Rolling
+	// back just 19 on the latest schema conflicts with the later wake trigger.
+	db := claimTestDBThrough(t, "000018")
+	ws, user, model, agent, conv, session := fixtureID(1), fixtureID(2), fixtureID(3), fixtureID(4), fixtureID(7), fixtureID(8)
+	claimExec(t, db, `INSERT INTO platform_accounts(id,email,name)VALUES($1,'upgrade@example.test','fixture')`, user)
+	claimExec(t, db, `INSERT INTO platform_workspaces(id,name)VALUES($1,'fixture')`, ws)
+	claimExec(t, db, `INSERT INTO platform_model_profiles(id,workspace_id,name,protocol,base_url,model_id,version,has_key,validated,credential,credential_revision,vision_status,tested_at)VALUES($1,$2,'fixture','chat_completions','http://localhost','fixture',1,false,true,''::bytea,1,'unknown',now())`, model, ws)
+	claimExec(t, db, `INSERT INTO platform_agents(id,workspace_id,name,model_profile_id,version,config_version,admission_epoch)VALUES($1,$2,'fixture',$3,1,1,1)`, agent, ws, model)
+	claimExec(t, db, `INSERT INTO manager_conversations(id,workspace_id,agent_id,created_by)VALUES($1,$2,$3,$4)`, conv, ws, agent, user)
+	claimExec(t, db, `INSERT INTO manager_sessions(id,workspace_id,agent_id,conversation_id,created_by,mode,configuration)VALUES($1,$2,$3,$4,$5,'chat','{}')`, session, ws, agent, conv, user)
 	data, err := os.ReadFile("../../../event-hub/database/postgres/migrations/000019_input_trigger_source.sql")
 	if err != nil {
 		t.Fatal(err)
@@ -334,7 +343,6 @@ func TestInputTriggerMigrationPreservesOldInputs(t *testing.T) {
 	if len(parts) != 2 {
 		t.Fatal("missing downgrade")
 	}
-	claimExec(t, db, parts[1])
 	id := fixtureID(60)
 	claimExec(t, db, `INSERT INTO manager_inputs(id,workspace_id,session_id,submitted_by,admission_epoch,seq,text)VALUES($1,$2,$3,$4,1,1,'old input')`, id, fixtureID(1), fixtureID(8), fixtureID(2))
 	claimExec(t, db, parts[0])

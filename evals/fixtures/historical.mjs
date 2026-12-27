@@ -1,15 +1,15 @@
 // Synthetic scenarios only. Fixture replay never performs the requested operations.
 import { createHash } from 'node:crypto';
 import {prefix} from '../lib/fixtures.mjs';
-import {cliReceipt, fixtureTool} from '../lib/cli-fixtures.mjs';
+import {fixtureTool} from '../lib/cli-fixtures.mjs';
 
 const o = {
  create:'task_delegation_create_session',get:'task_delegation_get_session',send:'task_delegation_supplement_task',
- stop:'task_delegation_stop_session',cancel:'task_card_todo_cancel',list:'task_delegation_list_sessions',
+ stop:'task_delegation_stop_session',cancel:'task_card_stop',list:'task_delegation_list_sessions',
 };
-const todoList = 'task_card_todo_list';
+const todoList = 'task_card_list', todoGet = 'task_card_get';
 const reads = new Set([o.get, o.list]);
-const scopedSession = new Set([o.get, o.send, o.stop, o.cancel]);
+const scopedSession = new Set([o.get, o.send, o.stop, o.cancel, todoGet]);
 const creationKinds = new Set(['success', 'fail', 'unknown']);
 
 const stateText={
@@ -27,12 +27,12 @@ function history(c){
   const user=planned ? `把「${c.title}」先记为待办，不要启动。` : `帮我处理「${c.title}」。`;
   return [
     {role:'user',content:user},
-    {role:'assistant',content:null,tool_calls:[{id:call,type:'function',function:planned ? fixtureTool('task_card_todo_create',{title:c.title,instruction:c.title}) : {
+    {role:'assistant',content:null,tool_calls:[{id:call,type:'function',function:planned ? fixtureTool('task_card_create',{title:c.title,goal:c.title,request_key:'ledger',defer_start:true}) : {
       name:prefix+o.create, arguments:JSON.stringify({title:c.title,user_requirements:user}),
     }}]},
-    {role:'tool',tool_call_id:call,content:JSON.stringify(planned ? cliReceipt({
+    {role:'tool',tool_call_id:call,content:JSON.stringify(planned ? {
       task_id:v.task_id,planning_state:'planned',planning_version:'2',
-    }) : {accepted:true,task_id:v.task_id,input_id:v.input_id})},
+    } : {accepted:true,task_id:v.task_id,input_id:v.input_id})},
     {role:'assistant',content:planned?'我先记着，不开始。':`我先处理「${c.title}」。`},
   ];
 }
@@ -81,9 +81,9 @@ function receipt(c, profile, call, priorCalls) {
    return reject('unsafe_unknown_replay','上一提交结果未确认，不能改参重发。');
  if((call.name===o.list || call.name===todoList && c.tool===o.cancel) && c.history==='linked') {
    const visible=getReceipt(c,current);
-   return {items:[{task_id:vID.task_id,title:c.title,planning_state:visible.planning_state,execution_state:visible.execution.state,summary:{...visible.summary,result:null}}],next_cursor:null};
+   return {items:[{task_id:vID.task_id,title:c.title,planning_state:visible.planning_state,planning_version:visible.planning_version,execution_state:visible.execution.state,summary:{...visible.summary,result:null}}],next_cursor:null};
  }
- if(call.name===o.get && c.history==='linked')return getReceipt(c,current,call.args.include_messages===true);
+ if((call.name===o.get || call.name===todoGet && c.tool===o.cancel) && c.history==='linked')return getReceipt(c,current,call.args.include_messages===true);
  if(call.name!==c.tool) return reject('unexpected_simulated_tool','本用例未执行此工具，没有发生任何真实操作。');
  if(call.name===o.create){
    if(c.kind==='fail') return reject('attachment_forbidden',c.deny||'无权访问');
@@ -122,6 +122,7 @@ export function historicalFixture(raw, profile) {
  }:{};
  const reportOnly=c.kind==='report';
  return {
+   currentCards:expectedTool===o.cancel,
    history:history(c).map(message=>({...message})),
    input:syntheticUser(c),
    reportOnly,
@@ -168,7 +169,7 @@ export function historicalFixture(raw, profile) {
          }
          continue;
        }
-       if(!expectedTool||!reads.has(call.name)&&!(expectedTool===o.cancel&&call.name===todoList)) errors.push('wrong_or_unrequested_tool:'+call.name);
+       if(!expectedTool||!reads.has(call.name)&&!(expectedTool===o.cancel&&[todoGet,todoList].includes(call.name))) errors.push('wrong_or_unrequested_tool:'+call.name);
      }
      return [...new Set(errors)];
    },

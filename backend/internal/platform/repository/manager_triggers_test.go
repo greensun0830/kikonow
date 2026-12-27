@@ -324,6 +324,7 @@ func TestTriggerGroupTargetsUseEmployeeNotOperatorMembership(t *testing.T) {
 	if e = store.MaterializeTriggerNotifications(ctx); e != nil {
 		t.Fatal(e)
 	}
+	finishGroupReport(t, store, input, targets[0].ConversationID, "已回告")
 	var status, contextState string
 	if e = db.QueryRow(`SELECT status,context_status FROM manager_trigger_notifications WHERE source_input_id=$1`, input).Scan(&status, &contextState); e != nil || status != "sent" || contextState != "admitted" {
 		t.Fatal("valid employee group was denied", status, contextState, e)

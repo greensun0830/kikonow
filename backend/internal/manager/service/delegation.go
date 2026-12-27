@@ -36,7 +36,6 @@ type DelegationStore interface {
 	DelegatedSession(context.Context, DelegationScope, string) (Session, error)
 	LatestTurn(context.Context, string, string, string) (*Turn, error)
 	DelegatedTurnSupplements(context.Context, DelegationScope, string, string) (TurnSupplements, error)
-	ChatTriggerTaskResults(context.Context, DelegationScope, TriggerTaskResultFilter) ([]TriggerTaskResult, error)
 }
 
 func SignDelegation(secret string, v DelegationIdentity) (string, error) {
@@ -98,7 +97,6 @@ type DelegationArgs struct {
 	ExecutionState   string    `json:"execution_state,omitempty"`
 	LatestTurnStatus string    `json:"latest_turn_status,omitempty"`
 	InputID          string    `json:"input_id,omitempty"`
-	NotificationID   string    `json:"notification_id,omitempty"`
 	ExpectedVersion  int64     `json:"expected_version,string,omitempty"`
 	Instruction      string    `json:"instruction,omitempty"`
 	RequestKey       string    `json:"request_key,omitempty"`
@@ -184,8 +182,6 @@ func (d *Delegation) callAuthorized(ctx context.Context, scope DelegationScope, 
 		return d.subSession(ctx, scope, name, args)
 	case "send_task_detail_link":
 		return d.taskDetailDispatch(ctx, scope, args.TaskID, args.Text)
-	case "get_trigger_run_result":
-		return d.triggerTaskResults(ctx, scope, args)
 	case "select_artifacts_for_delivery":
 		artifacts, ok := d.Store.(ArtifactStore)
 		if !ok {
@@ -205,13 +201,9 @@ func (d *Delegation) callAuthorized(ctx context.Context, scope DelegationScope, 
 		return d.planned(ctx, scope, name, args)
 	case "create_session":
 		return d.createTask(ctx, scope, args)
-	case "list_sessions", "list_todos":
+	case "list_sessions":
 		filter := SessionFilter{Conversation: scope.ConversationID, Mode: "task", SourceChat: scope.Identity.SessionID, Limit: args.Limit, PlanningState: args.PlanningState, ExecutionState: args.ExecutionState, LatestTurnStatus: args.LatestTurnStatus}
-		if name == "list_todos" {
-			filter.PlanningState, filter.Lifecycle = "planned", "active"
-			filter.ExecutionState, filter.LatestTurnStatus = "", ""
-		}
-		if args.modelQuery || name == "list_todos" {
+		if args.modelQuery {
 			return d.modelTaskList(ctx, scope, args.Cursor, filter)
 		}
 		return d.Manager.ListSessions(ctx, scope.WorkspaceID, scope.ActorID, args.Cursor, filter)
@@ -272,7 +264,7 @@ func pinsDelegationInput(name string, args DelegationArgs) bool {
 	if name == "start_sub_session" || name == "send_to_sub_session" || name == "stop_sub_session" {
 		return true
 	}
-	return len(args.Files) > 0 || len(args.AttachmentIDs) > 0 || (strings.HasSuffix(name, "_todo") || strings.HasSuffix(name, "_scheduled_task")) || name == "create_session" || name == "supplement_task" || name == "reply_with_files" || name == "select_artifacts_for_delivery" || name == "get_trigger_run_result" || name == "send_task_detail_link"
+	return len(args.Files) > 0 || len(args.AttachmentIDs) > 0 || (strings.HasSuffix(name, "_todo") || strings.HasSuffix(name, "_scheduled_task")) || name == "create_session" || name == "supplement_task" || name == "reply_with_files" || name == "select_artifacts_for_delivery" || name == "send_task_detail_link"
 }
 
 func (d *Delegation) supplementTask(ctx context.Context, scope DelegationScope, v Session, args DelegationArgs) (any, error) {
@@ -280,7 +272,7 @@ func (d *Delegation) supplementTask(ctx context.Context, scope DelegationScope, 
 		return nil, CanceledTodoError{}
 	}
 	if v.PlanningState == "planned" {
-		return nil, Fail("task_not_started", 409, "未启动的待办请使用 supplement_todo")
+		return nil, Fail("task_not_started", 409, "未启动的待办请使用 task_card_supplement")
 	}
 	if len(args.AttachmentPaths) == 0 {
 		args.AttachmentPaths = nil
@@ -317,7 +309,7 @@ func (d *Delegation) createTask(ctx context.Context, scope DelegationScope, args
 		return nil, Fail("delegation_input_changed", 409, "无法核实本次委派的来源输入")
 	}
 	if args.TaskID != "" {
-		if !ValidID(args.TaskID) || scope.WebGroup != nil || scope.Group && scope.Channel == nil {
+		if !ValidID(args.TaskID) || scope.Group && scope.Channel == nil && scope.WebGroup == nil {
 			return nil, Fail("invalid_card", 400, "任务标识或来源无效")
 		}
 		scope.CardTaskID = args.TaskID

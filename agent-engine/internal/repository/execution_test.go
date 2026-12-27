@@ -125,6 +125,11 @@ func TestRemoteToolOutcomeMigrationUnblocksLegacySession(t *testing.T) {
 
 func claimTestDB(t *testing.T) *sql.DB {
 	t.Helper()
+	return claimTestDBThrough(t, "")
+}
+
+func claimTestDBThrough(t *testing.T, version string) *sql.DB {
+	t.Helper()
 	dsn := os.Getenv("BACKEND_TEST_DATABASE_URL")
 	if dsn == "" {
 		t.Skip("BACKEND_TEST_DATABASE_URL required for real PostgreSQL")
@@ -160,6 +165,9 @@ func claimTestDB(t *testing.T) *sql.DB {
 		t.Fatal("missing migrations", err)
 	}
 	for _, f := range files {
+		if version != "" && filepath.Base(f)[:6] > version {
+			break
+		}
 		data, err := os.ReadFile(f)
 		if err != nil {
 			t.Fatal(err)

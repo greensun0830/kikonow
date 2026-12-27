@@ -9,6 +9,7 @@ import (
 	"errors"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/unrealm-ai/kikonow/backend/internal/manager/service"
 )
@@ -128,11 +129,11 @@ func (s *Store) CompleteChannelDelivery(ctx context.Context, id string, v servic
 	defer func() { _ = tx.Rollback() }() //nolint:errcheck // Commit owns success.
 	var state, provider, lease, digest, request, query, binding, inbox, chat, thread, kind, format, original string
 	var artifact, leaseCurrent bool
-	var attempts int
+	var retries int
 	e = tx.QueryRowContext(ctx, `SELECT d.status,d.provider,COALESCE(d.lease_token::text,''),COALESCE(d.attempt_target_digest,''),
- COALESCE(d.provider_request_id,''),COALESCE(d.query_token::text,''),d.binding_id,d.inbox_id,n.external_chat_id,n.thread_id,d.kind,d.content_format,n.provider_message_id,d.artifact_id IS NOT NULL,d.attempts,COALESCE(d.lease_until>now(),false)
+ COALESCE(d.provider_request_id,''),COALESCE(d.query_token::text,''),d.binding_id,d.inbox_id,n.external_chat_id,n.thread_id,d.kind,d.content_format,n.provider_message_id,d.artifact_id IS NOT NULL,d.dispatch_retries,COALESCE(d.lease_until>now(),false)
  FROM manager_channel_deliveries d JOIN manager_channel_inbox n ON n.id=d.inbox_id
- WHERE d.id=$1 FOR UPDATE OF d`, id).Scan(&state, &provider, &lease, &digest, &request, &query, &binding, &inbox, &chat, &thread, &kind, &format, &original, &artifact, &attempts, &leaseCurrent)
+ WHERE d.id=$1 FOR UPDATE OF d`, id).Scan(&state, &provider, &lease, &digest, &request, &query, &binding, &inbox, &chat, &thread, &kind, &format, &original, &artifact, &retries, &leaseCurrent)
 	if errors.Is(e, sql.ErrNoRows) {
 		return service.Fail("delivery_not_found", 404, "投递不存在")
 	}
@@ -140,7 +141,11 @@ func (s *Store) CompleteChannelDelivery(ctx context.Context, id string, v servic
 		return e
 	}
 	if !matchesDeliveryAttempt(state, lease, digest, v) {
-		return acceptArtifactReceiptReplay(ctx, tx, id, artifact, v)
+		return acceptRetryReceiptReplay(ctx, tx, id, artifact, v)
+	}
+	active := currentDispatch(leaseCurrent, state, request, query)
+	if inconsistentNonDispatch(active, v) {
+		return acceptRetryReceiptReplay(ctx, tx, id, artifact, v)
 	}
 	if v.EvidenceType == "session_webhook" {
 		replay, e := sessionWebhookReceipt(ctx, tx, id, provider, kind, format, original, state, request, query, artifact, leaseCurrent, v)
@@ -156,15 +161,8 @@ func (s *Store) CompleteChannelDelivery(ctx context.Context, id string, v servic
 	if e = checkTaskDetailReceipt(ctx, tx, id, kind, &v); e != nil {
 		return e
 	}
-	if request != "" && v.ProviderRequestID != "" && request != v.ProviderRequestID {
-		return service.Fail("receipt_mismatch", 409, "供应商请求标识不符")
-	}
-	// A query token is for read-only reconciliation, never a new send lease.
-	if v.QueryToken != "" && v.QueryToken != query {
-		return service.Fail("query_lease_lost", 409, "查询回执已失效")
-	}
-	if v.QueryToken != "" && request == "" {
-		return service.Fail("receipt_mismatch", 409, "未登记供应商请求")
+	if e = validateReceiptQuery(request, query, v); e != nil {
+		return e
 	}
 	if e = recordDeliveryReceipt(ctx, tx, id, v); e != nil {
 		return e
@@ -172,9 +170,9 @@ func (s *Store) CompleteChannelDelivery(ctx context.Context, id string, v servic
 	if state == "sent" || state == "failed" {
 		return tx.Commit()
 	} // Monotonic transport facts; stale results never downgrade them.
-	if shouldRetryArtifactDelivery(artifact, state, request, attempts, v) {
-		if e = requeueArtifactDelivery(ctx, tx, id, v.ErrorCode); e == nil {
-			s.channelLog(ctx, "channel.outbox_artifact_retry_scheduled", "provider", provider, "binding_id", binding, "inbox_id", inbox, "delivery_id", id, "attempts", attempts, "error_code", v.ErrorCode)
+	if active && canRetryDelivery(artifact, retries, v) {
+		if e = requeueDelivery(ctx, tx, id, v.ErrorCode); e == nil {
+			s.channelLog(ctx, "channel.outbox_retry_scheduled", "provider", provider, "binding_id", binding, "inbox_id", inbox, "delivery_id", id, "dispatch_retries", retries+1, "error_code", v.ErrorCode)
 		}
 		return e
 	}
@@ -196,9 +194,22 @@ func (s *Store) CompleteChannelDelivery(ctx context.Context, id string, v servic
 	}
 	e = tx.Commit()
 	if e == nil {
+		if strings.HasPrefix(kind, "chat_intermediate:") {
+			s.reconcileAfterReceipt(ctx, inbox)
+		}
 		s.channelLog(ctx, "channel.outbox_receipt_persisted", "provider", provider, "binding_id", binding, "inbox_id", inbox, "delivery_id", id, "previous_status", state, "status", v.Status, "receipt_kind", v.EvidenceType)
 	}
 	return e
+}
+
+// The receipt is already committed. A blocked projection can be picked up
+// by the primary sweep without asking the Hub to resend anything.
+func (s *Store) reconcileAfterReceipt(ctx context.Context, inbox string) {
+	step, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+	if err := s.resolveWaitingFor(step, inbox); err != nil {
+		s.channelLog(ctx, "channel.materialization_retry", "stage", "waiting_reply", "inbox_id", inbox, "error_code", channelErrorCode(err))
+	}
 }
 
 func handleChannelReceiptSideEffects(ctx context.Context, tx *sql.Tx, id, kind string, v service.DeliveryCompletion) error {
@@ -217,10 +228,10 @@ func matchesDeliveryAttempt(state, lease, digest string, v service.DeliveryCompl
 		state != "pending" && state != "leased" && state != "cancelled"
 }
 
-func acceptArtifactReceiptReplay(ctx context.Context, tx *sql.Tx, id string, artifact bool, v service.DeliveryCompletion) error {
-	// A successful POST can lose its response. If it requeued an attachment,
+func acceptRetryReceiptReplay(ctx context.Context, tx *sql.Tx, id string, artifact bool, v service.DeliveryCompletion) error {
+	// A successful POST can lose its response. If it requeued a delivery,
 	// acknowledge exact replays without changing the newer attempt.
-	if artifact && retryableArtifactFailure(v) {
+	if v.EvidenceType == "not_dispatched" || retryableFailure(artifact, v) {
 		replayed, err := hasDeliveryReceipt(ctx, tx, id, v)
 		if err != nil {
 			return err
@@ -232,8 +243,27 @@ func acceptArtifactReceiptReplay(ctx context.Context, tx *sql.Tx, id string, art
 	return service.Fail("receipt_mismatch", 409, "回执与发送尝试不符")
 }
 
-func shouldRetryArtifactDelivery(artifact bool, state, request string, attempts int, v service.DeliveryCompletion) bool {
-	return artifact && state == "sending" && request == "" && attempts < maxArtifactDeliveryAttempts && retryableArtifactFailure(v)
+func retryLimit(artifact bool) int {
+	if artifact {
+		return maxArtifactDeliveryAttempts - 1
+	}
+	return maxTextDeliveryRetries
+}
+func retryableFailure(artifact bool, v service.DeliveryCompletion) bool {
+	if v.ProviderMessageID != "" || v.ProviderSessionID != "" || v.ProviderRequestID != "" || v.QueryToken != "" || v.EvidenceID != "" || v.Status != "failed" {
+		return false
+	}
+	if artifact {
+		return retryableArtifactFailure(v)
+	}
+	if v.EvidenceType != "not_dispatched" {
+		return false
+	}
+	switch v.ErrorCode {
+	case "binding_unavailable_before_send", "cancelled_before_send", "send_cancelled", "dingtalk_authentication_failed", "thread_reply_source_unavailable", "wecom_session_unavailable", "wecom_send_busy":
+		return true
+	}
+	return false
 }
 
 // Only known negative outcomes can trigger another attempt. Do not resend
@@ -266,9 +296,10 @@ func hasDeliveryReceipt(ctx context.Context, tx *sql.Tx, id string, v service.De
 	return exists, err
 }
 
-func requeueArtifactDelivery(ctx context.Context, tx *sql.Tx, id, errorCode string) error {
+func requeueDelivery(ctx context.Context, tx *sql.Tx, id, errorCode string) error {
 	if _, err := tx.ExecContext(ctx, `UPDATE manager_channel_deliveries
- SET status='pending',lease_until=NULL,error_code=$2,updated_at=now() WHERE id=$1`, id, errorCode); err != nil {
+ SET status='pending',lease_until=NULL,error_code=$2,dispatch_retries=dispatch_retries+1,
+ retry_at=CASE WHEN artifact_id IS NULL THEN now()+make_interval(secs=>least(30,2<<dispatch_retries)) END,updated_at=now() WHERE id=$1`, id, errorCode); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -339,4 +370,28 @@ func saveTaskDetailDeliveryReceipt(ctx context.Context, tx *sql.Tx, id string, v
 	_, err := tx.ExecContext(ctx, `UPDATE manager_task_detail_deliveries
  SET presentation=COALESCE(presentation,NULLIF($2,'')), sealed_url=NULL WHERE delivery_id=$1`, id, v.Presentation)
 	return err
+}
+
+func validateReceiptQuery(request, query string, v service.DeliveryCompletion) error {
+	if request != "" && v.ProviderRequestID != "" && request != v.ProviderRequestID {
+		return service.Fail("receipt_mismatch", 409, "供应商请求标识不符")
+	}
+	// A query token is for read-only reconciliation, never a new send lease.
+	if v.QueryToken != "" && v.QueryToken != query {
+		return service.Fail("query_lease_lost", 409, "查询回执已失效")
+	}
+	if v.QueryToken != "" && request == "" {
+		return service.Fail("receipt_mismatch", 409, "未登记供应商请求")
+	}
+
+	return nil
+}
+func currentDispatch(leaseCurrent bool, state, request, query string) bool {
+	return leaseCurrent && state == "sending" && request == "" && query == ""
+}
+func inconsistentNonDispatch(active bool, v service.DeliveryCompletion) bool {
+	return v.EvidenceType == "not_dispatched" && (!active || v.Status != "failed" || v.QueryToken != "" || v.ProviderRequestID != "" || v.ProviderSessionID != "" || v.ProviderMessageID != "" || v.EvidenceID != "")
+}
+func canRetryDelivery(artifact bool, retries int, v service.DeliveryCompletion) bool {
+	return retries < retryLimit(artifact) && retryableFailure(artifact, v)
 }

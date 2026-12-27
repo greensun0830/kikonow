@@ -1,5 +1,5 @@
 {
-  "description": "读取原卡要求、步骤、产物和交付状态。当前经办执行还可看到本次明确授予的交接附件；待确认时返回 pending_confirmation 的编号和版本；已转后台返回 sub_session_id，未启动或取消的待办返回完整 instruction 和 planning_version。",
+  "description": "群内追问定时或 Webhook 执行时，result 是本群最近确认送达的正文，published_at 是送达确认时间，result_status 是该次执行结果。空值不代表已送达。按当前受众读取任务卡，群聊和个人关注者只返回共享摘要。业务状态看 business_state。创建人私聊可读要求、步骤、产物和交付状态。当前经办执行还可看到本次明确授予的交接附件；待确认时返回 pending_confirmation 的编号和版本；已转后台返回 sub_session_id，待办用 planning_state 和 planning_version 判断是否仍可启动，创建人私聊可读保存的 instruction。",
   "taskBinding": "current_task",
   "source": {
     "registration": "backend/internal/manager/mcp/workitems/http.go",

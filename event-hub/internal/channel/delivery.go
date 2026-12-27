@@ -16,6 +16,7 @@ import (
 
 // Delivery targets are returned by Manager, never inferred from message text.
 type Delivery struct {
+	RecheckReply             bool                   `json:"recheck_reply,omitempty"`
 	OrdinaryReply            bool                   `json:"ordinary_reply,omitempty"`
 	HumanCard                *humanConfirmationCard `json:"human_card,omitempty"`
 	humanCardContent         map[string]any
@@ -154,8 +155,11 @@ func deliver(ctx context.Context, b *Backend, lookup func(string) (Binding, bool
 	b.traceDelivery(ctx, "channel.delivery.claimed", d, "claimed")
 	if _, ok := deliveryBinding(ctx, lookup, d); !ok {
 		b.traceDelivery(ctx, "channel.delivery.authorize", d, "binding_unavailable")
-		return ctx.Err()
-	} // Unsent leases expire safely.
+		if ctx.Err() != nil || b.notificationDelivery || b.humanNoticeDelivery {
+			return ctx.Err()
+		}
+		return b.request(ctx, "POST", b.deliveryPath()+"/"+url.PathEscape(d.ID)+"/release", map[string]string{"lease_token": d.LeaseToken}, nil)
+	}
 	path := b.deliveryPath() + "/" + url.PathEscape(d.ID)
 	var authorized struct {
 		Delivery
@@ -186,7 +190,7 @@ func deliver(ctx context.Context, b *Backend, lookup func(string) (Binding, bool
 		return submitDeliveryReceipt(ctx, b, path, deliveryReceipt{LeaseToken: d.LeaseToken, TargetDigest: current.TargetDigest, Status: "failed", EvidenceType: "not_dispatched", ErrorCode: "cancelled_before_send"})
 	}
 	current.BeforeDispatch = func() error {
-		if b.humanNoticeDelivery || current.ArtifactID != "" || current.TaskDetailCard != nil {
+		if current.RecheckReply || b.humanNoticeDelivery || current.ArtifactID != "" || current.TaskDetailCard != nil {
 			if err := b.request(ctx, "POST", path+"/dispatch-check", map[string]string{"lease_token": d.LeaseToken}, nil); err != nil {
 				return err
 			}

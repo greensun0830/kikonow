@@ -87,7 +87,14 @@ func SnapshotTriggerNotificationsTx(ctx context.Context, tx *sql.Tx, triggerID, 
 		if data == nil {
 			continue
 		}
-		if _, err = tx.ExecContext(ctx, `INSERT INTO manager_trigger_notification_targets(task_id,trigger_id,trigger_version,conversation_id,target)VALUES($1,$2,$3,$4,$5)ON CONFLICT DO NOTHING`, taskID, triggerID, version, v.ConversationID, data); err != nil {
+		if _, err = tx.ExecContext(ctx, `WITH snapshot AS (
+ INSERT INTO manager_trigger_notification_targets(task_id,trigger_id,trigger_version,conversation_id,target)
+ VALUES($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING RETURNING task_id,conversation_id,target)
+ INSERT INTO manager_task_card_followers(workspace_id,task_id,kind,subject_id,group_epoch)
+ SELECT k.workspace_id,k.id,CASE WHEN n.target->>'provider'='web' THEN 'web_group' ELSE 'channel_group' END,
+ COALESCE(NULLIF(n.target->>'web_group_id','')::uuid,n.conversation_id),(n.target->>'group_epoch')::bigint
+ FROM snapshot n JOIN manager_tasks k ON k.id=n.task_id AND k.card_title IS NOT NULL
+ ON CONFLICT DO NOTHING`, taskID, triggerID, version, v.ConversationID, data); err != nil {
 			return err
 		}
 	}
@@ -121,6 +128,8 @@ func noticeAllowedWithLock(ctx context.Context, tx *sql.Tx, id string, lock bool
 	var valid bool
 	q := `SELECT n.target,n.conversation_id,n.target->>'actor_id',t.workspace_id,t.agent_id,
  t.enabled AND n.trigger_version BETWEEN t.min_execution_version AND t.version
+ AND NOT EXISTS(SELECT FROM manager_tasks k JOIN manager_conversations c ON c.id=n.conversation_id
+ WHERE k.id=n.task_id AND NOT ` + legacyCard + ` AND NOT manager_card_group_follows(k.id,c))
  FROM manager_trigger_notifications n JOIN manager_triggers t ON t.id=n.trigger_id
  WHERE n.id=$1`
 	if lock {

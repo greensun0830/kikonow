@@ -16,12 +16,12 @@ func TestDelegationRecoveryUsesScopedReadBeforeWrite(t *testing.T) {
 		op, code, action, tool, outcome, hintText string
 	}{
 		{"get_session", "resource_not_found", "query", "task_delegation_list_sessions", "", "列表每项的 task_id"},
-		{"supplement_task", "task_not_started", "query", "task_delegation_get_session", "not_applied", "kiko todo update"},
+		{"supplement_task", "task_not_started", "query", "task_delegation_get_session", "not_applied", "task_card_supplement"},
 		{"stop_session", "task_not_started", "query", "task_delegation_get_session", "not_applied", "不能把停止自动当成取消"},
-		{"supplement_todo", "version_conflict", "query", "task_delegation_get_session", "not_applied", "planning_version"},
+		{"start_sub_session", "version_conflict", "query", "task_delegation_get_session", "not_applied", "planning_version"},
 		{"supplement_task", "dependency_unavailable", "query", "task_delegation_get_session", "unknown", "不要重发"},
 		{"stop_session", "dependency_unavailable", "query", "task_delegation_get_session", "unknown", "看不到回执不代表未写入"},
-		{"cancel_todo", "already_started", "query", "task_delegation_get_session", "not_applied", "须确认用户确实授权"},
+		{"start_sub_session", "already_started", "query", "task_delegation_get_session", "not_applied", "须确认用户确实授权"},
 		{"stop_session", "access_revoked", "stop", "", "", "不要重试"},
 	} {
 		t.Run(tc.op+"/"+tc.code, func(t *testing.T) {
@@ -54,7 +54,7 @@ func TestCanceledTodoRecoveryPreservesErrorAndDoesNotSuggestMutation(t *testing.
 }
 
 func TestDelegationRecoveryOmitsUntrustedValuesAndUnrelatedTools(t *testing.T) {
-	for _, op := range []string{"select_artifacts_for_delivery", "create_session", "create_todo"} {
+	for _, op := range []string{"select_artifacts_for_delivery", "create_session"} {
 		if hint := recoveryForTask(op, "resource_not_found", manager.DelegationArgs{}, nil, legacyRecoveryCatalog); hint != nil {
 			t.Fatalf("%s: scope creep: %#v", op, hint)
 		}
@@ -98,7 +98,6 @@ func TestCreateAndWorkItemRecoveryNeverSuggestsAnotherWrite(t *testing.T) {
 		op, code, action, tool, outcome, text string
 	}{
 		{"create_session", "dependency_unavailable", "query", "task_delegation_list_sessions", "unknown", "没有匹配不等于未受理"},
-		{"create_todo", "dependency_unavailable", "query", "kiko todo list", "unknown", "不重发"},
 		{"create_scheduled_task", "dependency_unavailable", "query", "kiko schedule list", "unknown", "不重发"},
 		{"create_session", "invalid_argument", "clarify", "", "not_applied", "关键信息不明确时先澄清"},
 		{"create_session", "delegation_target_not_allowed", "stop", "", "not_applied", "不重试"},
@@ -129,15 +128,14 @@ func TestCurrentRecoveryDoesNotSuggestHiddenOrWrongResourceTools(t *testing.T) {
 	}{
 		{"ordinary card get", "send_task_detail_link", "dependency_unavailable", "query", "task_card_get", cards, true},
 		{"ordinary card list", "send_task_detail_link", "resource_not_found", "query", "task_card_list", cards, false},
-		{"todo before update", "supplement_todo", "version_conflict", "query", "task_card_get", cards, true},
-		{"todo not in view", "start_todo", "resource_not_found", "query", "kiko todo list", cards, false},
-		{"todo create unknown", "create_todo", "outcome_unknown", "query", "kiko todo list", cards, false},
+		{"todo before start", "start_sub_session", "version_conflict", "query", "task_card_get", cards, true},
+		{"todo not in view", "start_sub_session", "resource_not_found", "query", "task_card_list", cards, false},
 		{"schedule create unknown", "create_scheduled_task", "outcome_unknown", "query", "kiko schedule list", cards, false},
 		{"schedule update unknown", "update_scheduled_task", "dependency_unavailable", "query", "kiko schedule list", cards, false},
 		{"schedule update missing", "update_scheduled_task", "resource_not_found", "query", "kiko schedule list", cards, false},
 		{"schedule update revoked", "update_scheduled_task", "access_revoked", "stop", "", cards, false},
 		{"report link unknown", "send_task_detail_link", "dependency_unavailable", "reply_text", "", report, false},
-		{"legacy lookup not exposed", "supplement_todo", "version_conflict", "reply_text", "", noCards, false},
+		{"legacy lookup not exposed", "start_sub_session", "version_conflict", "reply_text", "", noCards, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			hint := recoveryForTask(tc.op, tc.code, manager.DelegationArgs{TaskID: id}, nil, tc.catalog)

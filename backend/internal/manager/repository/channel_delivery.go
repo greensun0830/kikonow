@@ -25,6 +25,7 @@ func (s *Store) MaterializeChannelReplies(ctx context.Context) error {
 		{"task_detail_context", s.materializeTaskDetailContexts},
 		{"task_reply", s.materializeTaskReplies},
 		{"process_reply", s.materializeProcessCompletionReplies},
+		{"waiting_reply", s.resolveWaitingReplies},
 		{"final_reply", s.materializeFinalChannelReplies},
 		{"artifact", s.materializeArtifactReplies},
 	})
@@ -35,6 +36,7 @@ func (s *Store) MaterializeChannelReplies(ctx context.Context) error {
 func (s *Store) MaterializePrimaryChannelReplies(ctx context.Context) error {
 	return s.runChannelReplyStages(ctx, []channelReplyStage{
 		{"intermediate", s.materializeChannelIntermediates},
+		{"waiting_reply", s.resolveWaitingReplies},
 		{"final_reply", s.materializeFinalChannelReplies},
 	})
 }
@@ -70,6 +72,7 @@ func (s *Store) runChannelReplyStages(ctx context.Context, stages []channelReply
 type finalChannelReply struct {
 	id, binding, input, rootInput, status, turn, provider, sessionID, turnID, handoffState string
 	generation                                                                             int64
+	cancelReason                                                                           string
 	cardConfirmation                                                                       bool
 }
 
@@ -77,7 +80,7 @@ func (s *Store) materializeFinalChannelReplies(ctx context.Context) error {
 	// Start at the Turn's original Inbox. Choose the last user message admitted
 	// into its native context before completion. An existing reply covers the
 	// Turn, even if an older Backend delivered it to another Inbox.
-	rows, e := s.DB.QueryContext(ctx, `SELECT COALESCE(reply.id,n.id),n.binding_id,n.connection_generation,COALESCE(reply.input_id,i.id),i.id,i.status,COALESCE(t.status,''),b.provider,s.id,COALESCE(t.id::text,''),COALESCE(h.state,''),r.id IS NOT NULL
+	rows, e := s.DB.QueryContext(ctx, `SELECT COALESCE(reply.id,n.id),n.binding_id,n.connection_generation,COALESCE(reply.input_id,i.id),i.id,i.status,COALESCE(t.status,''),b.provider,s.id,COALESCE(t.id::text,''),COALESCE(h.state,''),r.id IS NOT NULL,COALESCE(i.cancel_reason,'')
  FROM manager_channel_inbox n JOIN platform_channel_bindings b ON b.id=n.binding_id
  JOIN manager_inputs i ON i.id=n.input_id JOIN manager_sessions s ON s.id=i.session_id
  LEFT JOIN manager_turns t ON t.id=i.turn_id
@@ -112,7 +115,7 @@ func (s *Store) materializeFinalChannelReplies(ctx context.Context) error {
 	items := []finalChannelReply{}
 	for rows.Next() {
 		var v finalChannelReply
-		if e = rows.Scan(&v.id, &v.binding, &v.generation, &v.input, &v.rootInput, &v.status, &v.turn, &v.provider, &v.sessionID, &v.turnID, &v.handoffState, &v.cardConfirmation); e != nil {
+		if e = rows.Scan(&v.id, &v.binding, &v.generation, &v.input, &v.rootInput, &v.status, &v.turn, &v.provider, &v.sessionID, &v.turnID, &v.handoffState, &v.cardConfirmation, &v.cancelReason); e != nil {
 			return errors.Join(e, rows.Close())
 		}
 		items = append(items, v)
@@ -141,13 +144,21 @@ func (s *Store) materializeFinalChannelReplies(ctx context.Context) error {
 }
 
 func (s *Store) materializeFinalChannelReply(ctx context.Context, v finalChannelReply) error {
+	coverage, e := s.channelCoverage(ctx, v)
+	if e != nil {
+		return e
+	}
+	var before *int64
+	if len(coverage.Segments) > 0 {
+		before = &coverage.Segments[0].After
+	}
 	evs, e := s.DB.QueryContext(ctx, `SELECT event FROM manager_session_events
  WHERE session_id=$1 AND event->>'type'='agent.message' AND COALESCE(event->>'source_kind','') NOT IN ('reply_now','chat_intermediate')
  AND (event->>'turn_id'=$2 OR (event->>'turn_id' IS NULL AND event->>'input_id'=$3))
  AND (NOT $4 OR seq>(SELECT COALESCE(MAX(boundary.seq),9223372036854775807) FROM manager_session_events boundary
  WHERE boundary.session_id=$1 AND boundary.event->>'turn_id'=$2 AND boundary.event->>'type'='agent.tool_result'
  AND boundary.event->>'name' IN ('task_card_confirmation_request','task_card_handoff')))
- ORDER BY seq`, v.sessionID, v.turnID, v.rootInput, v.cardConfirmation || v.handoffState == "committed")
+ AND ($5::bigint IS NULL OR seq <= $5) ORDER BY seq`, v.sessionID, v.turnID, v.rootInput, v.cardConfirmation || v.handoffState == "committed", before)
 	if e != nil {
 		return e
 	}
@@ -179,7 +190,8 @@ func (s *Store) materializeFinalChannelReply(ctx context.Context, v finalChannel
 	if e = evs.Close(); e != nil {
 		return e
 	}
-	text, format := channelReplyContent(v.provider, v.status, v.turn, texts)
+	projection := coverage.project(v, texts)
+	text, format := projection.text, projection.format
 	if v.status == "processed" && (v.handoffState == "committed" || v.cardConfirmation) {
 		if body := strings.TrimSpace(strings.Join(texts, "\n")); body != "" {
 			text, format = body, channelReplyFormat(v.provider, "completed", body)
@@ -190,27 +202,23 @@ func (s *Store) materializeFinalChannelReply(ctx context.Context, v finalChannel
 		}
 	}
 	deliveryID := service.NewID()
-	state := "pending"
-	if v.turn == "completed" && strings.TrimSpace(strings.Join(texts, "\n")) == "" {
-		var hasIntermediate bool
-		if e = s.DB.QueryRowContext(ctx, `SELECT EXISTS(SELECT FROM manager_session_events e JOIN manager_channel_deliveries d ON d.id=(e.event->>'message_id')::uuid
- WHERE e.session_id=$1 AND e.event->>'turn_id'=$2 AND e.event->>'source_kind'='chat_intermediate'
- AND d.status IN ('pending','leased','sending','accepted','unknown','sent'))`, v.sessionID, v.turnID).Scan(&hasIntermediate); e != nil {
-			return e
-		}
-		if hasIntermediate {
-			// A terminal bookkeeping row prevents retries of a turn with no new text.
-			state, text, format = "cancelled", "", "text"
-		}
+	state, code := projection.state, projection.reason
+	if v.status == "canceled" && (v.turnID != "" || v.cancelReason != "session_stopped") {
+		state, text, code = "cancelled", "", "cancellation_suppressed"
 	}
-	result, e := s.DB.ExecContext(ctx, `INSERT INTO manager_channel_deliveries(id,inbox_id,binding_id,connection_generation,kind,text,content_format,status)
- VALUES($1,$2,$3,$4,'reply',$5,$6,$7) ON CONFLICT(inbox_id,kind) DO NOTHING`, deliveryID, v.id, v.binding, v.generation, text, format, state)
+	e = s.DB.QueryRowContext(ctx, `INSERT INTO manager_channel_deliveries AS d(id,inbox_id,binding_id,connection_generation,kind,text,content_format,status,error_code,waiting_turn_id,dispatch_retries)
+ VALUES($1,$2,$3,$4,'reply',$5,$6,$7,NULLIF($8,''),$9,$10)
+ ON CONFLICT(inbox_id,kind) DO UPDATE SET text=excluded.text,content_format=excluded.content_format,
+ status=excluded.status,error_code=excluded.error_code,waiting_turn_id=excluded.waiting_turn_id,dispatch_retries=excluded.dispatch_retries,updated_at=now()
+ WHERE d.waiting_turn_id IS NOT NULL AND d.waiting_turn_id=NULLIF($11,'')::uuid AND d.status IN ('pending','unknown')
+ AND (excluded.waiting_turn_id IS NULL OR (d.status='pending' AND excluded.status='unknown')) RETURNING d.id`, deliveryID, v.id, v.binding, v.generation, text, format, state, code, projection.wait, projection.retries, v.turnID).Scan(&deliveryID)
+	if errors.Is(e, sql.ErrNoRows) {
+		return nil
+	}
 	if e != nil {
 		return e
 	}
-	if n, e := result.RowsAffected(); e == nil && n > 0 {
-		s.channelLog(ctx, "channel.outbox_persisted", "provider", v.provider, "binding_id", v.binding, "inbox_id", v.id, "input_id", v.input, "session_id", v.sessionID, "turn_id", v.turnID, "delivery_id", deliveryID, "kind", "reply", "status", state)
-	}
+	s.channelLog(ctx, "channel.outbox_persisted", "provider", v.provider, "binding_id", v.binding, "inbox_id", v.id, "input_id", v.input, "session_id", v.sessionID, "turn_id", v.turnID, "delivery_id", deliveryID, "kind", "reply", "status", state)
 	return nil
 }
 
@@ -225,7 +233,7 @@ func channelReplyContent(provider, inputStatus, turnStatus string, texts []strin
 		return "当前权限或员工配置已变更，本条消息未执行。", "text"
 	}
 	if inputStatus == "canceled" || turnStatus == "canceled" {
-		return "本次处理已取消，未完成。", "text"
+		return chatCancelledText, "text"
 	}
 	if turnStatus == "failed" || turnStatus == "interrupted" {
 		return "本次处理未成功完成，请稍后重试。", "text"
@@ -293,20 +301,19 @@ func dingSessionReply(kind, format string, artifact bool) bool {
 	return ordinaryReplyKind(kind) && !artifact && (format == "text" || format == "markdown")
 }
 
-// Each claim spends one attempt, including a lease that expires before dispatch.
-// Cap both artifact and text deliveries so a permanently unsendable row cannot
-// freeze a strict-FIFO chat lane forever.
+// Only confirmed pre-dispatch failures spend the retry budget.
 const (
 	maxArtifactDeliveryAttempts = 3
-	maxTextDeliveryAttempts     = 8
+	maxTextDeliveryRetries      = 5
 )
+const deliveryWaitExpired = `(d.waiting_since IS NOT NULL AND d.waiting_since <= now() -
+ CASE WHEN d.artifact_id IS NULL THEN interval '4 minutes' ELSE interval '90 seconds' END)`
 
 // Eligibility is shared by candidate selection and the lane head guard so a
 // payload unsupported by a legacy consumer cannot block its supported replies.
 const claimableChannelPayload = `(d.content_format='text' OR ($2 AND d.content_format='markdown') OR ($3 AND d.artifact_id IS NOT NULL))
- AND ((d.artifact_id IS NOT NULL AND d.attempts<$4) OR (d.artifact_id IS NULL AND d.attempts<$8))
- AND ($5 OR d.kind NOT LIKE 'task_detail:%')
- AND ($6 OR d.kind NOT LIKE 'task_detail:body:%')
+ AND ($4 OR d.kind NOT LIKE 'task_detail:%')
+ AND ($5 OR d.kind NOT LIKE 'task_detail:body:%')
  AND (d.artifact_id IS NULL OR NOT EXISTS(
    SELECT FROM manager_artifact_selections current JOIN manager_artifact_selections earlier USING (chat_turn_id,inbox_id)
    JOIN manager_channel_deliveries prev ON prev.inbox_id=earlier.inbox_id AND prev.kind='artifact:'||earlier.chat_turn_id||':'||earlier.artifact_id
@@ -322,13 +329,15 @@ const claimChannelDeliveriesSQL = `WITH eligible AS MATERIALIZED (
  FROM manager_channel_deliveries d JOIN manager_channel_inbox n ON n.id=d.inbox_id
  WHERE d.status='sending' OR (d.status='leased' AND d.lease_until>now())
  OR ((d.status='pending' OR (d.status='leased' AND d.lease_until<now()))
-   AND (($3 AND d.artifact_id IS NOT NULL AND d.attempts >= $4) OR (` + claimableChannelPayload + `)))
+   AND (` + claimableChannelPayload + `))
  ), claimed AS (
  SELECT d.id FROM manager_channel_deliveries d JOIN eligible x ON x.id=d.id
  WHERE (d.status='pending' OR (d.status='leased' AND d.lease_until<now()))
  AND (x.status='pending' OR (x.status='leased' AND x.lease_until<now()))
  AND ` + claimableChannelPayload + `
- AND (NOT $7 OR NOT EXISTS (
+ AND d.waiting_turn_id IS NULL AND (d.retry_at IS NULL OR d.retry_at<=now())
+ AND NOT ` + deliveryWaitExpired + `
+ AND (NOT $6 OR NOT EXISTS (
    SELECT 1 FROM eligible p
    WHERE p.id<>x.id
    AND (p.binding_id,p.connection_generation,p.external_tenant_id,p.external_chat_id,p.chat_type,p.thread_id)=
@@ -336,7 +345,7 @@ const claimChannelDeliveriesSQL = `WITH eligible AS MATERIALIZED (
    AND (p.status='sending' OR (p.status='leased' AND p.lease_until>now()) OR (p.created_at,p.id)<(x.created_at,x.id))
  ))
  ORDER BY d.created_at,d.id FOR UPDATE OF d SKIP LOCKED LIMIT $1),
- updated AS (UPDATE manager_channel_deliveries d SET status='leased',lease_token=gen_random_uuid(),lease_until=now()+interval '30 seconds',attempts=attempts+1,updated_at=now() FROM claimed WHERE d.id=claimed.id RETURNING d.*)
+ updated AS (UPDATE manager_channel_deliveries d SET status='leased',lease_token=gen_random_uuid(),lease_until=now()+interval '30 seconds',attempts=attempts+1,waiting_since=COALESCE(waiting_since,now()),retry_at=NULL,updated_at=now() FROM claimed WHERE d.id=claimed.id RETURNING d.*)
  SELECT ` + deliverySelect + ` FROM updated d JOIN manager_channel_inbox n ON n.id=d.inbox_id ORDER BY d.created_at,d.id`
 
 // Keep each maintenance pass bounded and independent of the claim. Until
@@ -348,18 +357,30 @@ func (s *Store) settleChannelDeliveries(ctx context.Context) {
  ORDER BY lease_until,id LIMIT $1 FOR UPDATE SKIP LOCKED
  ) UPDATE manager_channel_deliveries d SET status='unknown',error_code='send_lease_expired',updated_at=now()
  FROM picked WHERE d.id=picked.id`, channelMaintenanceBatch)
-	s.runChannelMaintenance(ctx, "exhaust_artifacts", `WITH picked AS MATERIALIZED (
- SELECT id FROM manager_channel_deliveries WHERE artifact_id IS NOT NULL AND attempts >= $1
- AND (status='pending' OR (status='leased' AND lease_until<now()))
- ORDER BY created_at,id LIMIT $2 FOR UPDATE SKIP LOCKED
- ) UPDATE manager_channel_deliveries d SET status='failed',error_code='artifact_attempts_exhausted',lease_until=NULL,confirmed_at=now(),updated_at=now()
- FROM picked WHERE d.id=picked.id`, maxArtifactDeliveryAttempts, channelMaintenanceBatch)
-	s.runChannelMaintenance(ctx, "exhaust_deliveries", `WITH picked AS MATERIALIZED (
- SELECT id FROM manager_channel_deliveries WHERE artifact_id IS NULL AND attempts >= $1
- AND (status='pending' OR (status='leased' AND lease_until<now()))
- ORDER BY created_at,id LIMIT $2 FOR UPDATE SKIP LOCKED
- ) UPDATE manager_channel_deliveries d SET status='failed',error_code='delivery_attempts_exhausted',lease_until=NULL,confirmed_at=now(),updated_at=now()
- FROM picked WHERE d.id=picked.id`, maxTextDeliveryAttempts, channelMaintenanceBatch)
+	s.runChannelMaintenance(ctx, "expire_unavailable", `WITH picked AS MATERIALIZED (
+ SELECT d.id FROM manager_channel_deliveries d WHERE `+deliveryWaitExpired+`
+ AND (d.status='pending' OR (d.status='leased' AND d.lease_until<now()))
+ ORDER BY d.waiting_since,d.id LIMIT $1 FOR UPDATE SKIP LOCKED
+ ) UPDATE manager_channel_deliveries d SET status='failed',error_code='delivery_connection_unavailable',
+ lease_until=NULL,confirmed_at=now(),updated_at=now()
+ FROM picked WHERE d.id=picked.id`, channelMaintenanceBatch)
+}
+
+func (s *Store) ReleaseChannelDelivery(ctx context.Context, id, lease string) error {
+	if !service.ValidID(id) || !service.ValidID(lease) {
+		return service.Fail("invalid_argument", 400, "投递身份无效")
+	}
+	// A replay or a replaced lease cannot touch an authorized attempt.
+	_, err := s.DB.ExecContext(ctx, `WITH target AS (
+ SELECT d.id,b.enabled AND b.connection_generation=d.connection_generation AND b.identity_epoch=n.identity_epoch
+  AND b.external_tenant_id=n.external_tenant_id AND n.binding_id=b.id AS current_binding
+ FROM manager_channel_deliveries d JOIN manager_channel_inbox n ON n.id=d.inbox_id
+ JOIN platform_channel_bindings b ON b.id=d.binding_id WHERE d.id=$1)
+ UPDATE manager_channel_deliveries d SET status=CASE WHEN target.current_binding THEN 'pending' ELSE 'cancelled' END,lease_until=NULL,
+ retry_at=CASE WHEN target.current_binding THEN clock_timestamp()+interval '5 seconds' END,
+ error_code=CASE WHEN target.current_binding THEN 'binding_unavailable_before_send' ELSE 'binding_unavailable' END,updated_at=now()
+ FROM target WHERE d.id=target.id AND d.lease_token=$2 AND d.status='leased' AND d.lease_until>clock_timestamp()`, id, lease)
+	return err
 }
 
 func (s *Store) ClaimChannelDeliveries(ctx context.Context, limit int, supportsMarkdown bool, supportsMedia ...bool) ([]service.ChannelDelivery, error) {
@@ -376,7 +397,7 @@ func (s *Store) ClaimChannelDeliveries(ctx context.Context, limit int, supportsM
 	taskDetail := len(supportsMedia) > 1 && supportsMedia[1]
 	taskDetailBody := len(supportsMedia) > 2 && supportsMedia[2]
 	ordered := len(supportsMedia) > 3 && supportsMedia[3]
-	rows, e := tx.QueryContext(ctx, claimChannelDeliveriesSQL, limit, supportsMarkdown, media, maxArtifactDeliveryAttempts, taskDetail, taskDetailBody, ordered, maxTextDeliveryAttempts)
+	rows, e := tx.QueryContext(ctx, claimChannelDeliveriesSQL, limit, supportsMarkdown, media, taskDetail, taskDetailBody, ordered)
 	if e != nil {
 		return nil, e
 	}
@@ -417,10 +438,12 @@ func (s *Store) AuthorizeChannelDelivery(ctx context.Context, id, lease string) 
 	if e != nil {
 		return out, e
 	}
-	var allowed bool
+	var allowed, recheck bool
 	// Fixed refusals may be sent to an authenticated inbound sender without
 	// granting them access to a conversation. Model output must keep the authorized destination.
-	e = tx.QueryRowContext(ctx, `SELECT `+deliveryAllowedExpression+` FROM manager_channel_deliveries d JOIN manager_channel_inbox n ON n.id=d.inbox_id JOIN platform_channel_bindings b ON b.id=d.binding_id JOIN platform_agents a ON a.id=b.agent_id WHERE d.id=$1 AND d.lease_token=$2 AND d.status='leased' AND d.lease_until>now() FOR UPDATE OF d FOR SHARE OF b,a`, id, lease).Scan(&allowed)
+	e = tx.QueryRowContext(ctx, `SELECT `+deliveryAllowedExpression+`,d.kind='reply' AND (d.dispatch_retries>0 OR EXISTS(
+ SELECT FROM manager_inputs i WHERE i.id=n.input_id AND i.status='canceled'))
+ FROM manager_channel_deliveries d JOIN manager_channel_inbox n ON n.id=d.inbox_id JOIN platform_channel_bindings b ON b.id=d.binding_id JOIN platform_agents a ON a.id=b.agent_id WHERE d.id=$1 AND d.lease_token=$2 AND d.status='leased' AND d.lease_until>clock_timestamp() AND NOT `+deliveryWaitExpired+` FOR UPDATE OF d FOR SHARE OF b,a`, id, lease).Scan(&allowed, &recheck)
 	if errors.Is(e, sql.ErrNoRows) {
 		return out, service.Fail("lease_lost", 409, "投递租约已失效")
 	}
@@ -436,7 +459,7 @@ func (s *Store) AuthorizeChannelDelivery(ctx context.Context, id, lease string) 
 		}
 		return out, service.Fail("access_revoked", 409, "投递权限已撤销")
 	}
-	if _, e = tx.ExecContext(ctx, `UPDATE manager_channel_deliveries SET status='sending',provider=(SELECT provider FROM platform_channel_bindings WHERE id=binding_id),authorized_at=CASE WHEN (SELECT provider FROM platform_channel_bindings WHERE id=binding_id)='dingtalk' THEN clock_timestamp() ELSE now() END,lease_until=now()+CASE WHEN artifact_id IS NULL THEN interval '45 seconds' ELSE interval '3 minutes' END,updated_at=now() WHERE id=$1`, id); e != nil {
+	if _, e = tx.ExecContext(ctx, `UPDATE manager_channel_deliveries SET status='sending',waiting_since=NULL,error_code=NULL,provider=(SELECT provider FROM platform_channel_bindings WHERE id=binding_id),authorized_at=CASE WHEN (SELECT provider FROM platform_channel_bindings WHERE id=binding_id)='dingtalk' THEN clock_timestamp() ELSE now() END,lease_until=now()+CASE WHEN artifact_id IS NULL THEN interval '45 seconds' ELSE interval '3 minutes' END,updated_at=now() WHERE id=$1`, id); e != nil {
 		return out, e
 	}
 	out, e = scanDeliveryLease(tx.QueryRowContext(ctx, `SELECT `+deliverySelect+` FROM manager_channel_deliveries d JOIN manager_channel_inbox n ON n.id=d.inbox_id WHERE d.id=$1`, id), true)
@@ -460,11 +483,33 @@ func (s *Store) AuthorizeChannelDelivery(ctx context.Context, id, lease string) 
 	if _, e = tx.ExecContext(ctx, `UPDATE manager_channel_deliveries SET attempt_target_digest=$2 WHERE id=$1`, id, out.TargetDigest); e != nil {
 		return out, e
 	}
+	out.RecheckReply = recheck
 	out.Allowed = true
 	return out, tx.Commit()
 }
 
+const chatCancelledText = "本次处理已取消，未完成。"
+
+// A stopped input has no execution rights. This exception only authorizes
+// the built-in status on its own inbound message, never model content.
+const stoppedChannelNotice = `d.kind='reply' AND d.content_format='text' AND d.text='` + chatCancelledText + `'
+ AND d.artifact_id IS NULL AND n.status='accepted' AND b.id=n.binding_id AND n.connection_generation=d.connection_generation
+ AND n.identity_epoch=b.identity_epoch AND manager_channel_actor_allowed(n.principal_id,n.conversation_id,d.connection_generation)
+ AND EXISTS (SELECT FROM manager_inputs i JOIN manager_sessions s ON s.id=i.session_id
+ JOIN manager_conversations c ON c.id=s.conversation_id JOIN manager_channel_principals p ON p.id=n.principal_id
+ WHERE i.id=n.input_id AND i.status='canceled' AND i.cancel_reason='session_stopped' AND i.turn_id IS NULL
+ AND i.source_kind='user' AND i.trigger_agent_loop AND i.channel_principal_id=p.id AND p.external_user_id=n.sender_id
+ AND i.channel_generation=n.connection_generation AND s.mode='chat' AND s.lifecycle='active' AND c.lifecycle='active'
+ AND c.id=n.conversation_id AND s.agent_id=a.id AND c.external_chat_id=n.external_chat_id
+ AND c.channel_chat_type=n.chat_type AND c.channel_thread_id=n.thread_id AND manager_execution_epoch_matches(i.id,a.admission_epoch))
+ AND NOT EXISTS (SELECT FROM manager_task_detail_deliveries x WHERE x.delivery_id=d.id)`
+
 const deliveryAllowedExpression = `b.enabled AND b.connection_generation=d.connection_generation AND (b.external_tenant_id<>'' AND b.external_tenant_id=n.external_tenant_id) AND (n.chat_type='direct' OR (manager_channel_group_allowed(n.binding_id,n.identity_epoch,n.external_tenant_id,n.external_chat_id,n.sender_id) AND NOT EXISTS(SELECT 1 FROM manager_channel_groups g WHERE g.binding_id=n.binding_id AND g.identity_epoch=n.identity_epoch AND g.external_tenant_id=n.external_tenant_id AND g.external_chat_id=n.external_chat_id AND g.watermark_ms>n.trigger_created_at_ms) AND NOT EXISTS(SELECT 1 FROM manager_channel_group_members gm WHERE gm.binding_id=n.binding_id AND gm.identity_epoch=n.identity_epoch AND gm.external_tenant_id=n.external_tenant_id AND gm.external_chat_id=n.external_chat_id AND gm.member_id=n.sender_id AND gm.watermark_ms>n.trigger_created_at_ms)))
+ AND (d.kind<>'reply' OR NOT EXISTS(
+ SELECT FROM manager_inputs i JOIN manager_sessions s ON s.id=i.session_id JOIN manager_turns t ON t.id=i.turn_id
+ JOIN manager_inputs root ON root.id=t.input_id JOIN manager_conversations c ON c.id=s.conversation_id
+ WHERE i.id=n.input_id AND t.channel_final_parts IS NOT NULL AND t.status='completed'
+ AND (root.seq<=s.stop_input_seq OR s.lifecycle<>'active' OR c.lifecycle<>'active' OR NOT manager_runtime_input_actor_allowed(root.id))))
  AND (d.kind NOT LIKE 'human_rejection:%' OR (n.status='accepted' AND manager_human_channel_inbox_current(n.id,n.principal_id)
   AND EXISTS(SELECT FROM manager_inputs i JOIN manager_sessions src ON src.id=i.session_id
    WHERE i.id=n.input_id AND src.conversation_id=n.conversation_id AND src.lifecycle='active'
@@ -485,8 +530,11 @@ const deliveryAllowedExpression = `b.enabled AND b.connection_generation=d.conne
   WHERE sel.inbox_id=d.inbox_id AND d.kind='artifact:'||t.id::text||':'||sel.artifact_id::text
   AND i.process_completion_id IS NOT NULL AND NOT (manager_runtime_input_actor_allowed(i.id) AND manager_runtime_input_actor_allowed(n.input_id))))
  AND CASE d.kind WHEN 'fixed' THEN true
- ELSE a.enabled AND (CASE
+ ELSE a.enabled AND CASE
+ WHEN EXISTS(SELECT FROM manager_inputs stopped WHERE stopped.id=n.input_id AND stopped.status='canceled')
+ THEN (` + stoppedChannelNotice + `)
+ ELSE (CASE
  WHEN d.kind IN ('reply','reply_now') OR d.kind LIKE 'chat_intermediate:%' OR d.kind LIKE 'task_reply:%' OR d.kind LIKE 'process_reply:%' OR (d.artifact_id IS NOT NULL AND d.kind LIKE 'artifact:%')
  THEN COALESCE(manager_admitted_chat_input_live(n.input_id),manager_channel_actor_allowed(n.principal_id,n.conversation_id,d.connection_generation))
  ELSE manager_channel_actor_allowed(n.principal_id,n.conversation_id,d.connection_generation) END
- OR (d.kind='reply' AND manager_human_chat_input_allowed(n.input_id))) END`
+ OR (d.kind='reply' AND manager_human_chat_input_allowed(n.input_id))) END END`

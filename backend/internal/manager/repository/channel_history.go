@@ -247,13 +247,23 @@ func (s *Store) CompleteChannelHistory(ctx context.Context, id string, v service
 
 // Input and its group boundary are committed together. Context-only events
 // participate too; receipt/turn status cannot move this cursor backwards.
-func acceptChannelInput(ctx context.Context, tx *sql.Tx, inbox string, input service.Input, reaction bool) error {
-	if _, e := tx.ExecContext(ctx, `UPDATE manager_channel_inbox n SET status='accepted',input_id=$2,lease_token=NULL,lease_until=NULL,updated_at=now(),
+func acceptChannelInput(ctx context.Context, tx *sql.Tx, actor service.ChannelActor, input service.Input, reaction bool) error {
+	// Admission, input, history boundary and dedup commit together. An expired
+	// worker must roll all of them back, including when a successor has failed.
+	inbox := actor.InboxID
+	result, e := tx.ExecContext(ctx, `UPDATE manager_channel_inbox n SET status='accepted',input_id=$2,error_code=NULL,lease_token=NULL,lease_until=NULL,updated_at=now(),
  reaction_ready_at=CASE WHEN $3 AND n.status='processing' AND n.input_id IS NULL AND b.provider IN ('feishu','dingtalk') THEN now() ELSE n.reaction_ready_at END
- FROM platform_channel_bindings b WHERE n.id=$1 AND b.id=n.binding_id`, inbox, input.ID, reaction); e != nil {
+ FROM platform_channel_bindings b WHERE n.id=$1 AND b.id=n.binding_id AND n.status='processing' AND n.input_id IS NULL
+ AND n.principal_id=$4 AND n.connection_generation=$5 AND n.lease_token=$6 AND n.lease_until>clock_timestamp()`, inbox, input.ID, reaction, actor.ID, actor.Generation, nullID(actor.InboxLease))
+	if e != nil {
 		return e
 	}
-	_, e := tx.ExecContext(ctx, `INSERT INTO manager_channel_history_boundaries(conversation_id,trigger_message_id,trigger_created_at_ms,input_seq,inbox_id)
+	if n, err := result.RowsAffected(); err != nil {
+		return err
+	} else if n != 1 {
+		return errInboxLeaseLost
+	}
+	_, e = tx.ExecContext(ctx, `INSERT INTO manager_channel_history_boundaries(conversation_id,trigger_message_id,trigger_created_at_ms,input_seq,inbox_id)
  SELECT conversation_id,provider_message_id,trigger_created_at_ms,$2,id FROM manager_channel_inbox WHERE id=$1 AND chat_type='group' AND trigger_created_at_ms>0
  ON CONFLICT(conversation_id) DO UPDATE SET trigger_message_id=EXCLUDED.trigger_message_id,trigger_created_at_ms=EXCLUDED.trigger_created_at_ms,input_seq=EXCLUDED.input_seq,inbox_id=EXCLUDED.inbox_id,notification_id=NULL WHERE manager_channel_history_boundaries.input_seq<EXCLUDED.input_seq AND manager_channel_history_boundaries.trigger_created_at_ms<=EXCLUDED.trigger_created_at_ms`, inbox, input.Seq)
 	return e

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -107,6 +108,23 @@ func addTool(server *sdk.Server, spec *sdk.Tool, store service.WorkToolStore, op
 }
 
 func withFileReference(op string, out any) any {
+	// Only the creator's private view returns a full plan. Keep the reserved
+	// session and transport metadata internal until execution actually begins.
+	if plan, ok := out.(service.PlannedTask); ok {
+		files := make([]service.FileRef, 0, len(plan.Attachments))
+		for _, a := range plan.Attachments {
+			if a.ID != "" {
+				files = append(files, service.FileRef{Kind: service.FileInput, ID: a.ID})
+			} else {
+				files = append(files, service.FileRef{Kind: service.FileProject, Path: a.Path})
+			}
+		}
+		return map[string]any{
+			"task_id": plan.TaskID, "title": plan.Title, "business_state": plan.BusinessState, "planning_state": plan.State,
+			"planning_version": strconv.FormatInt(plan.Version, 10), "instruction": plan.Instruction, "files": files,
+			"background": false, "can_manage": true, "can_start": plan.AvailableActions["start"], "duplicate": plan.Duplicate,
+		}
+	}
 	if a, ok := out.(service.Artifact); ok && op == "artifact_publish" {
 		return struct {
 			service.Artifact

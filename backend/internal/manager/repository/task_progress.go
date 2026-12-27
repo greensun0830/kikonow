@@ -128,7 +128,7 @@ func taskResultDeliveryProgress(ctx context.Context, tx *sql.Tx, workspace, acto
  SELECT channel,CASE
  WHEN bool_and(status='sent' AND confirmed_at IS NOT NULL) THEN 'confirmed'
  WHEN bool_or(status='sent' AND confirmed_at IS NOT NULL) THEN 'partial'
- WHEN bool_or(status IN ('pending','leased','sending')) THEN 'pending'
+ WHEN bool_or(status IN ('reporting','pending','leased','sending')) THEN 'pending'
  WHEN bool_or(status IN ('accepted','unknown','sent')) AND NOT bool_or(status IN ('failed','cancelled')) THEN 'unconfirmed'
  WHEN bool_and(status IN ('failed','cancelled')) THEN 'failed'
  ELSE 'unconfirmed' END

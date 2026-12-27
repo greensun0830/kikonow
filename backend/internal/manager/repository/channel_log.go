@@ -35,6 +35,10 @@ func channelErrorCode(err error) string {
 			return "lock_timeout"
 		case "40P01":
 			return "deadlock"
+		case "40001":
+			return "serialization_failure"
+		case "57014":
+			return "query_cancelled"
 		}
 	}
 	return "dependency_unavailable"
@@ -46,7 +50,7 @@ func (s *Store) channelLog(ctx context.Context, event string, fields ...any) {
 	}
 	level := slog.LevelInfo
 	switch event {
-	case "channel.inbox_processing_failed", "channel.maintenance_retry", "channel.materialization_retry":
+	case "web_group.inbox_processing_failed", "channel.inbox_processing_failed", "channel.inbox_submission_failed", "channel.maintenance_retry", "channel.materialization_retry":
 		level = slog.LevelWarn
 	case "channel.inbox_admission_failed":
 		for i := 0; i+1 < len(fields); i += 2 {

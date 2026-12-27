@@ -31,6 +31,7 @@ const webHumanNoticeCandidates = `SELECT r.id,r.version,r.question,c.id,chat.id,
  AND manager_human_recipient_name(r.workspace_id,r.agent_id,r.recipient,true) IS NOT NULL AND ` + humanRecipientStillConfigured + `
  AND NOT EXISTS (SELECT FROM manager_inputs i
   WHERE i.id=substr(encode(sha256(convert_to('web-human-notice:'||r.id::text||':'||r.version::text,'UTF8')),'hex'),1,32)::uuid)
+ AND NOT EXISTS(SELECT FROM manager_inputs WHERE session_id=chat.id AND status='queued' OFFSET $1)
  ORDER BY r.created_at,r.id LIMIT 20 FOR UPDATE OF chat SKIP LOCKED`
 
 type webHumanNotice struct {
@@ -40,7 +41,7 @@ type webHumanNotice struct {
 }
 
 func materializeWebHumanNotices(ctx context.Context, tx *sql.Tx) error {
-	rows, err := tx.QueryContext(ctx, webHumanNoticeCandidates)
+	rows, err := tx.QueryContext(ctx, webHumanNoticeCandidates, service.ChatContextLimit-1)
 	if err != nil {
 		return err
 	}
@@ -71,7 +72,12 @@ func materializeWebHumanNotices(ctx context.Context, tx *sql.Tx) error {
 func insertWebHumanNotice(ctx context.Context, tx *sql.Tx, n webHumanNotice) error {
 	disabled := false
 	input := service.Input{ID: n.input, SessionID: n.session, SubmittedBy: n.recipient, Text: "[系统消息] 已发布" + humanNoticeText(service.HumanShortCode(n.request, n.version), n.question), SourceKind: "system", DeliveryMode: "queue", Status: "queued", TriggerAgentLoop: &disabled, CreatedAt: time.Now().UTC()}
-	if err := tx.QueryRowContext(ctx, `UPDATE manager_sessions SET last_input_seq=last_input_seq+1 WHERE id=$1 RETURNING last_input_seq`, n.session).Scan(&input.Seq); err != nil {
+	if err := tx.QueryRowContext(ctx, `UPDATE manager_sessions SET last_input_seq=last_input_seq+1 WHERE id=$1
+ AND NOT EXISTS (SELECT FROM manager_inputs WHERE session_id=$1 AND status='queued' OFFSET $2)
+ RETURNING last_input_seq`, n.session, service.ChatContextLimit-1).Scan(&input.Seq); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
 		return err
 	}
 	result, err := tx.ExecContext(ctx, `INSERT INTO manager_inputs(id,workspace_id,session_id,submitted_by,admission_epoch,seq,text,source_kind,delivery_mode,trigger_agent_loop,context_state,created_at)

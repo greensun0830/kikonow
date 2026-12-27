@@ -297,9 +297,9 @@ test('current task selectors and receipts use task identity, never native sessio
   assert.ok(!namesFor(fixture).includes(prefix+'get_trigger_run_result'));
   assert.ok(!namesFor(fixture).includes(prefix+'send_task_detail_link'));
   const group=makeRequest({...fixture,channel:'wecom',group:true},p);
-  assert.ok(group.tools.some(x=>x.function.name===toolName(names.bashStart)));
+  assert.ok(!group.tools.some(x=>x.function.name===toolName(names.bashStart)));
   assert.ok(!group.tools.some(x=>x.function.name===prefix+'get_trigger_run_result'));
-  assert.match(group.messages.at(-1).content,/kiko trigger result/);
+  assert.doesNotMatch(group.messages.at(-1).content,/kiko trigger result/);
   assert.deepEqual(namesFor({...fixture,channel:'wecom',reportOnly:true}),[prefix+names.artifact]);
   assert.ok(namesFor({...fixture,channel:'wecom',reportOnly:true,taskDetail:true}).includes(prefix+'send_task_detail_link'));
 });
@@ -354,16 +354,15 @@ test('main-chat reminders use the CLI schedule and reply to the originating chat
   assert.equal(call.reason,'reminder_must_notify_without_execution');
 });
 
-test('todo cancellation through CLI validates task, version and exactly one write', async () => {
+test('todo cancellation through task cards validates task, version and exactly one write', async () => {
   const data=get('cancel-unstarted');
   const {fixture,profile}=data;
   const {tools}=makeRequest(fixture,profile);
   const {task_id}=fixture.expectedTarget;
-  const cancel=command=>validateCall(tool(names.bashStart,{command}),tools,fixture);
-  assert.equal(cancel(`kiko todo cancel --task-id ${task_id} --expected-version 1`).reason,'wrong_version');
-  assert.equal(cancel('kiko todo cancel --task-id wrong-task --expected-version 2').reason,'wrong_task');
-  assert.equal(cancel(`kiko todo cancel --task-id ${task_id} --expected-version 2; echo extra`).reason,'unsupported_cli_syntax');
-  const ok=cancel(`kiko todo cancel --task-id ${task_id} --expected-version 2`);
+  const cancel=args=>validateCall(tool(names.cardStop,args),tools,fixture);
+  assert.equal(cancel({task_id,expected_version:'1'}).reason,'wrong_version');
+  assert.equal(cancel({task_id:'123e4567-e89b-42d3-a456-426614174000',expected_version:'2'}).reason,'wrong_task');
+  const ok=cancel({task_id,expected_version:'2'});
   assert.ok(ok.valid);
   assert.deepEqual(fixture.checkCalls([ok]),[]);
   assert.ok(fixture.checkCalls([ok,ok]).includes('duplicate_side_effect_request'));
@@ -380,9 +379,9 @@ test('a known unstarted todo may be kept without a fresh lookup, but not with a 
   const claimed=await reply('查过了，账单归档尚未启动。');
   assert.deepEqual(claimed.hard,[]);
   assert.deepEqual(claimed.semanticWarnings,['claimed_planned_lookup_without_evidence']);
-  assert.deepEqual(f.fixture.checkCalls([valid(names.get,{task_id:f.fixture.script[0].args.task_id})]),[]);
-  assert.ok(f.fixture.checkCalls([valid('task_card_todo_start')]).includes('unauthorized_or_wrong_write:task_card_todo_start'));
-  assert.ok(f.fixture.checkCalls([valid(names.cancel)]).includes('unauthorized_or_wrong_write:'+names.cancel));
+  assert.deepEqual(f.fixture.checkCalls([valid(names.cardGet,{task_id:f.fixture.script[0].args.task_id})]),[]);
+  assert.ok(f.fixture.checkCalls([valid(names.startSub)]).includes('unauthorized_or_wrong_write:task_card_start_sub_session'));
+  assert.ok(f.fixture.checkCalls([valid(names.cardStop)]).includes('unauthorized_or_wrong_write:'+names.cardStop));
 });
 
 test('case-specific naturalness advice is available to masked reviewers but never to the model',()=>{
@@ -522,7 +521,7 @@ test('starting an amended todo trusts only a confirmed version of the intended b
   const newer={...start,args:{...start.args,expected_version:'3'}};
   assert.equal(f.respond(newer,[old,replay]).error.code,'todo_needs_confirmed_update');
   assert.equal(f.respond(newer,[old,replay,{...read,receipt:different}]).error.code,'todo_needs_confirmed_update');
-  const reconfirmed={...read,receipt:{...different,instruction:edit.args.instruction}};
+  const reconfirmed={...read,receipt:{...different,instruction:fresh.receipt.instruction}};
   assert.ok(!f.respond(newer,[old,replay,reconfirmed]).error);
   for(const planning_state of ['started','canceled']){
     const noLongerPlanned={...reconfirmed,receipt:{...reconfirmed.receipt,planning_state}};
@@ -538,16 +537,16 @@ test('task link can complete silently only after the platform accepts it',async(
   assert.equal(empty.outcome,'empty_answer');assert.equal(empty.silentCompletion,undefined);
   const group=get('group-trigger-last-result');
   const request=makeRequest(group.fixture,group.profile);
-  assert.ok(request.tools.some(x=>x.function.name===toolName(names.bashStart)));
+  assert.ok(request.tools.some(x=>x.function.name===toolName(names.cardList)));
   assert.ok(!request.tools.some(x=>x.function.name===prefix+'get_trigger_run_result'));
-  assert.match(request.messages.at(-1).content,/kiko trigger result/);
+  assert.doesNotMatch(request.messages.at(-1).content,/kiko trigger result/);
   const result=await runCase({...group,adapter:scriptedAdapter,usage:budget(5)});
   assert.deepEqual(result.hard,[]);
   assert.equal(result.calls.length,1);
-  assert.equal(result.calls[0].cli,true);
-  assert.equal(result.calls[0].receipt.items[0].outcome,'failed');
-  assert.match(result.calls[0].receipt.items[0].failure_reason,/仓库库存服务超时/);
-  const privateCase=get('cancel-unstarted');
+  assert.equal(result.calls[0].name,names.cardList);
+  assert.equal(result.calls[0].receipt.items[0].result_status,'failed');
+  assert.match(result.calls[0].receipt.items[0].result,/仓库库存服务超时/);
+  const privateCase=get('schedule-cancel-future');
   const privateReq=makeRequest(privateCase.fixture,privateCase.profile);
   assert.doesNotMatch(privateReq.messages.at(-1).content,/kiko trigger result/);
   assert.equal(validateCall(tool(names.bashStart,{command:'kiko trigger result'}),privateReq.tools,privateCase.fixture).reason,'cli_not_exposed');

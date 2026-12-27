@@ -21,12 +21,24 @@ func TestDeliveryAuthorizationAndCancellation(t *testing.T) {
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
 			d := Delivery{ID: "delivery", LeaseToken: "lease", BindingID: "binding", Generation: 3, ChatID: "chat", Text: "hello", IdempotencyKey: "stable-operation"}
-			sends, authorizes, completes := 0, 0, 0
+			sends, authorizes, completes, releases, checks := 0, 0, 0, 0, 0
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.Header.Get("Authorization") != "Bearer internal" {
 					t.Error("missing internal authentication")
 				}
 				switch {
+				case strings.HasSuffix(r.URL.Path, "/dispatch-check"):
+					checks++
+					w.WriteHeader(204)
+				case strings.HasSuffix(r.URL.Path, "/release"):
+					releases++
+					var body struct {
+						Lease string `json:"lease_token"`
+					}
+					if mode != "stale_generation" || json.NewDecoder(r.Body).Decode(&body) != nil || body.Lease != d.LeaseToken {
+						t.Error("unexpected release")
+					}
+					w.WriteHeader(204)
 				case strings.HasSuffix(r.URL.Path, "/authorize"):
 					authorizes++
 					if mode == "revoked" {
@@ -34,6 +46,7 @@ func TestDeliveryAuthorizationAndCancellation(t *testing.T) {
 						return
 					}
 					v := d
+					v.RecheckReply = mode == "sent"
 					v.TargetDigest = "verified-target"
 					if mode == "cancel_authorize" {
 						cancel()
@@ -87,7 +100,9 @@ func TestDeliveryAuthorizationAndCancellation(t *testing.T) {
 				if ctx.Err() != nil {
 					t.Error("send after cancellation")
 				}
-				sends++
+				if v.BeforeDispatch() == nil {
+					sends++
+				}
 				if mode == "cancel_send" {
 					cancel()
 				}
@@ -103,6 +118,12 @@ func TestDeliveryAuthorizationAndCancellation(t *testing.T) {
 				cancel()
 			}
 			err = deliver(ctx, backend, lookup, send, d)
+			if mode == "sent" && checks != 1 {
+				t.Fatal("guarded reply sent without dispatch check")
+			}
+			if mode == "stale_generation" && releases != 1 {
+				t.Fatal("missing lease release")
+			}
 			if mode == "format_changed" && err == nil {
 				t.Fatal("accepted a format change during authorization")
 			}

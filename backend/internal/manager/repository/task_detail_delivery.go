@@ -285,7 +285,7 @@ func (s *Store) authorizedTaskDetailPayload(ctx context.Context, tx *sql.Tx, id 
 	return raw, nil
 }
 
-// CheckTaskDetailDispatch applies only to the card variant of the existing
+// CheckTaskDetailDispatch verifies cards and guarded chat replies on the
 // dispatch-check route. It returns no URL and does not acquire a new lease.
 func (s *Store) CheckTaskDetailDispatch(ctx context.Context, id, lease string) (bool, error) {
 	if !service.ValidID(id) || !service.ValidID(lease) {
@@ -306,6 +306,14 @@ func (s *Store) CheckTaskDetailDispatch(ctx context.Context, id, lease string) (
 	}
 	if err != nil {
 		return false, err
+	}
+	// The dispatch-check endpoint also protects fixed stop notices and
+	// repaired answers between authorization and the actual platform write.
+	if kind == "reply" {
+		if !allowed {
+			return true, service.Fail("access_revoked", 409, "投递权限已撤销")
+		}
+		return true, tx.Commit()
 	}
 	if !strings.HasPrefix(kind, "task_detail:") {
 		return false, nil

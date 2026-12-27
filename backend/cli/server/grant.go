@@ -18,18 +18,16 @@ import (
 )
 
 const (
-	ScopeSchedule      = "schedule"
-	ScopeTodo          = "todo"
-	ScopeTriggerResult = "trigger_result"
-	ScopeEmployeeSelf  = "employee_self"
-	ScopeEmployeeFull  = "employee_full"
-	ScopeGroupHistory  = "group_history"
-	ScopeSpaceHistory  = "space_history"
-	ScopeImage         = "image"
-	ScopeImageEdit     = "image_edit"
-	ScopeVideo         = "video"
-	ScopeXhsComment    = "xhs_comment"
-	ScopeXhsNote       = "xhs_note"
+	ScopeSchedule     = "schedule"
+	ScopeEmployeeSelf = "employee_self"
+	ScopeEmployeeFull = "employee_full"
+	ScopeGroupHistory = "group_history"
+	ScopeSpaceHistory = "space_history"
+	ScopeImage        = "image"
+	ScopeImageEdit    = "image_edit"
+	ScopeVideo        = "video"
+	ScopeXhsComment   = "xhs_comment"
+	ScopeXhsNote      = "xhs_note"
 )
 
 const grantTTL = 65 * time.Minute
@@ -115,10 +113,7 @@ func ResolveScopes(cfg manager.HarnessConfig, xhsAuthorized bool) []string {
 	}
 	var scopes []string
 	if cfg.Mode == "chat" {
-		scopes = append(scopes, ScopeSchedule, ScopeTodo)
-		if cfg.ChatCatalogGroup {
-			scopes = append(scopes, ScopeTriggerResult)
-		}
+		scopes = append(scopes, ScopeSchedule)
 	}
 	if cfg.EmployeeManagementEligible {
 		if cfg.KikoAssistant && cfg.ChannelPrincipalID == nil {

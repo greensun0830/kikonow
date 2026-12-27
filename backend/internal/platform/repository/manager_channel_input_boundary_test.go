@@ -37,8 +37,8 @@ func TestChannelSilentInputAndHistoryBoundaryAreAtomic(t *testing.T) {
 	if err = s.CompleteChannelHistory(ctx, jobs[0].ID, manager.ChannelHistoryCompletion{LeaseToken: jobs[0].LeaseToken, Snapshot: snapshot}); err != nil {
 		t.Fatal(err)
 	}
-	var principal, conversation string
-	if err = db.QueryRow(`UPDATE manager_channel_inbox SET status='processing' WHERE id=$1 RETURNING principal_id,conversation_id`, r.ID).Scan(&principal, &conversation); err != nil {
+	var principal, conversation, lease string
+	if err = db.QueryRow(`UPDATE manager_channel_inbox SET status='processing',lease_token=gen_random_uuid(),lease_until=now()+interval '30 seconds' WHERE id=$1 RETURNING principal_id,conversation_id,lease_token`, r.ID).Scan(&principal, &conversation, &lease); err != nil {
 		t.Fatal(err)
 	}
 	actorCtx := manager.WithChannelActor(ctx, manager.ChannelActor{ID: principal, Generation: 1})
@@ -46,7 +46,7 @@ func TestChannelSilentInputAndHistoryBoundaryAreAtomic(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	actorCtx = manager.WithChannelActor(ctx, manager.ChannelActor{ID: principal, Generation: 1, InboxID: r.ID})
+	actorCtx = manager.WithChannelActor(ctx, manager.ChannelActor{ID: principal, Generation: 1, InboxID: r.ID, InboxLease: lease})
 	rollback := errors.New("test rollback")
 	appendEvent := func(fail bool) error {
 		return s.WithSession(actorCtx, manager.Target{Workspace: w, Actor: principal, Session: session.ID}, func(tx manager.SessionTx) error {

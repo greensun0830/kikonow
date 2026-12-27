@@ -13,7 +13,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/unrealm-ai/kikonow/backend/internal/manager/mcp/taskdelegation"
 	managerrepo "github.com/unrealm-ai/kikonow/backend/internal/manager/repository"
 	manager "github.com/unrealm-ai/kikonow/backend/internal/manager/service"
 )
@@ -43,11 +42,11 @@ func TestTriggerNotificationUsesAcceptedSource(t *testing.T) {
 		}
 		channelTestRequire(t, store.MaterializeTriggerNotifications(ctx))
 		channelTestRequire(t, store.MaterializeTriggerNotifications(ctx))
-		var body string
+		body := finishGroupReport(t, store, receipt.InputID, conv, "群回告")
 		var count int
-		channelTestRequire(t, db.QueryRow(`SELECT count(*),COALESCE(max(n.text),'') FROM manager_trigger_notifications n
+		channelTestRequire(t, db.QueryRow(`SELECT count(*) FROM manager_trigger_notifications n
  JOIN manager_web_group_messages m ON m.id=n.web_message_id AND m.text=n.text
- WHERE n.source_input_id=$1 AND n.result_status=$2 AND n.status='sent'`, receipt.InputID, status).Scan(&count, &body))
+ WHERE n.source_input_id=$1 AND n.result_status=$2 AND n.status='sent' AND m.author_kind='assistant' AND m.text='群回告'`, receipt.InputID, status).Scan(&count))
 		if count != 1 {
 			t.Fatalf("expected one delivered notice, found %d", count)
 		}
@@ -185,6 +184,73 @@ func endNoticeExecution(t *testing.T, db *sql.DB, input string) {
 		}
 	}
 }
+
+// Simulate only the model boundary. Admission, prompt, routing and final
+// delivery are exercised through the production report and outbox code.
+func finishGroupReport(t *testing.T, store *managerrepo.Store, source, conversation, reply string) string {
+	t.Helper()
+	db := store.DB
+	var input, w, chat, prompt string
+	var admitted bool
+	channelTestRequire(t, db.QueryRow(`SELECT i.id,i.workspace_id,i.session_id,i.text,
+ manager_input_admission_allowed(i.id) AND manager_runtime_input_actor_allowed(i.id)
+ AND manager_execution_epoch_matches(i.id,a.admission_epoch)
+ FROM manager_trigger_notifications n JOIN manager_inputs i ON i.id=n.context_input_id AND i.notification_id=n.id
+ JOIN manager_sessions s ON s.id=i.session_id AND s.conversation_id=n.conversation_id
+ JOIN platform_agents a ON a.id=s.agent_id JOIN manager_task_reports r ON r.id=i.report_id AND r.target_input_id=i.id
+ WHERE n.source_input_id=$1 AND n.conversation_id=$2 AND n.status='reporting' AND i.source_kind='task_report'
+ AND i.trigger_agent_loop AND i.submitted_by IS NULL AND i.channel_principal_id IS NULL AND i.status='queued'`, source, conversation).Scan(&input, &w, &chat, &prompt, &admitted))
+	if !admitted || !strings.Contains(prompt, "[系统消息] 任务回告") || !strings.Contains(prompt, `"trigger":`) || strings.Contains(prompt, "private thought") {
+		t.Fatal("invalid report input", admitted, prompt)
+	}
+	turn := reviewStartTurn(t, db, w, chat, input, manager.NewID(), 1)
+	endNoticeExecution(t, db, input)
+	reviewExec(t, db, `UPDATE manager_turns SET result_summary=$2 WHERE id=$1`, turn, reply)
+	channelTestRequire(t, store.MaterializeWebGroupReplies(t.Context()))
+	channelTestRequire(t, store.MaterializeTriggerNotifications(t.Context()))
+	return prompt
+}
+
+func TestTriggerReportUsesOnlyLiveModelAuthority(t *testing.T) {
+	db, store, w, owner, agent, conv, source := triggerNoticeFixture(t)
+	ctx := t.Context()
+	// This fixture predates task cards. Give its existing target a new-card grant.
+	reviewExec(t, db, `UPDATE manager_tasks SET card_creator_user_id=$1,card_title='private card title' WHERE id IN
+ (SELECT task_id FROM manager_trigger_notification_targets WHERE conversation_id=$2)`, owner, conv)
+	reviewExec(t, db, `INSERT INTO manager_task_card_followers(workspace_id,task_id,kind,subject_id,group_epoch)
+ SELECT c.workspace_id,nt.task_id,'web_group',c.web_group_id,c.web_group_epoch
+ FROM manager_trigger_notification_targets nt JOIN manager_conversations c ON c.id=nt.conversation_id WHERE c.id=$1`, conv)
+	endNoticeExecution(t, db, source)
+	channelTestRequire(t, store.MaterializeTriggerNotifications(ctx))
+	var chat, input string
+	channelTestRequire(t, db.QueryRow(`SELECT session_id,id FROM manager_inputs WHERE notification_id IS NOT NULL AND source_kind='task_report'`).Scan(&chat, &input))
+	worker, _ := startHistoryTestTask(t, store, w, chat, input)
+	config, speaker, err := store.HarnessConfig(ctx, worker.EngineID, chat, worker.AssignmentID, worker.Generation, input)
+	channelTestRequire(t, err)
+	if !config.ReportOnly || config.CardEnabled || config.EmployeeResourcesAllowed() || speaker != "" {
+		t.Fatal("unexpected operator authority")
+	}
+	tx, err := db.BeginTx(ctx, nil)
+	channelTestRequire(t, err)
+	defer func() { _ = tx.Rollback() }() //nolint:errcheck // Read-only fixture.
+	model := &modelTx{tx: tx, workspace: w}
+	channelTestRequire(t, model.AuthorizeAdmittedChatRuntime(ctx, input, "", agent))
+	if model.AuthorizeAdmittedChatRuntime(ctx, input, owner, agent) == nil || (&pluginTx{model: model}).AuthorizeAdmittedChatRuntime(ctx, input, "", agent) == nil {
+		t.Fatal("report borrowed a user or plugin identity")
+	}
+	reviewExec(t, db, `DELETE FROM manager_task_card_followers WHERE task_id IN (SELECT task_id FROM manager_trigger_notification_targets WHERE conversation_id=$1)`, conv)
+	if model.AuthorizeAdmittedChatRuntime(ctx, input, "", agent) == nil {
+		t.Fatal("revoked report retained model access")
+	}
+	endNoticeExecution(t, db, input)
+	channelTestRequire(t, store.MaterializeTriggerNotifications(ctx))
+	var canceled bool
+	channelTestRequire(t, db.QueryRow(`SELECT status='cancelled' AND NOT EXISTS(SELECT FROM manager_web_group_messages) FROM manager_trigger_notifications WHERE source_input_id=$1`, source).Scan(&canceled))
+	if !canceled {
+		t.Fatal("revoked report published")
+	}
+}
+
 func TestTriggerNotificationWebStableAndIdempotent(t *testing.T) {
 	db, store, w, actor, agent, conv, input := triggerNoticeFixture(t)
 	ctx := context.Background()
@@ -202,11 +268,17 @@ func TestTriggerNotificationWebStableAndIdempotent(t *testing.T) {
 	if e := store.MaterializeTriggerNotifications(ctx); e != nil {
 		t.Fatal(e)
 	}
+	channelTestRequire(t, db.QueryRow("SELECT count(*) FROM manager_web_group_messages").Scan(&count))
+	if count != 0 {
+		t.Fatal("sent before model reply")
+	}
+	finishGroupReport(t, store, input, conv, "这是群主对话的回告")
+	channelTestRequire(t, store.MaterializeTriggerNotifications(ctx))
 	var status, content, contextState string
 	if e := db.QueryRow(`SELECT status,text,context_status FROM manager_trigger_notifications WHERE source_input_id=$1`, input).Scan(&status, &content, &contextState); e != nil {
 		t.Fatal(e)
 	}
-	if status != "sent" || contextState != "admitted" || !strings.HasPrefix(content, "[系统消息]") || strings.Contains(content, "private thought") || strings.Contains(content, "token=secret") || strings.Contains(content, "/Users/") {
+	if status != "sent" || contextState != "admitted" || content != "这是群主对话的回告" || strings.Contains(content, "private thought") || strings.Contains(content, "token=secret") || strings.Contains(content, "/Users/") {
 		t.Fatal(status, contextState, content)
 	}
 	if e := db.QueryRow(`SELECT count(*)FROM manager_web_group_messages`).Scan(&count); e != nil || count != 1 {
@@ -259,7 +331,7 @@ func TestTriggerNotificationSkipsLockedResultSource(t *testing.T) {
 	channelTestRequire(t, store.MaterializeTriggerNotifications(ctx))
 	channelTestRequire(t, db.QueryRowContext(ctx, `SELECT status FROM manager_trigger_notifications WHERE source_input_id=$1 AND conversation_id=$2`,
 		input, originalConversation).Scan(&status))
-	if status != "sent" {
+	if status != "reporting" {
 		t.Fatalf("skipped result did not send after releasing the lock: %s", status)
 	}
 }
@@ -297,6 +369,11 @@ func TestChatTriggerTaskResultScope(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = tx.Rollback() }() //nolint:errcheck // Roll back the test write on failure.
+	// Keep the original group's legacy receipt and exercise a new group
+	// snapshot with a real card and a private Hook payload.
+	reviewExec(t, db, `UPDATE manager_tasks SET card_creator_user_id=$2,card_title='private hook title',card_goal='private goal' WHERE id=$1`, task, owner)
+	reviewExec(t, db, `INSERT INTO manager_task_card_editions(task_id,edition,requirements) VALUES($1,1,'private hook')`, task)
+	reviewExec(t, db, `INSERT INTO manager_task_card_followers(workspace_id,task_id,kind,subject_id,group_epoch) VALUES($1,$2,'web_group',$3,1)`, w, task, group)
 	targets := json.RawMessage(fmt.Sprintf(`[{"conversation_id":%q}]`, secondConversation))
 	if err := managerrepo.SnapshotTriggerNotificationsTx(ctx, tx, trigger, task, 1, targets); err != nil {
 		t.Fatal(err)
@@ -314,6 +391,8 @@ func TestChatTriggerTaskResultScope(t *testing.T) {
  WHERE n.source_input_id=$1 AND n.conversation_id=$2`, source, conversation).Scan(&notice, &taskSession); err != nil {
 		t.Fatal(err)
 	}
+	finishGroupReport(t, store, source, conversation, "甲群回告")
+	finishGroupReport(t, store, source, secondConversation, "乙群回告")
 	var secondNotice string
 	if err := db.QueryRow(`SELECT id FROM manager_trigger_notifications WHERE source_input_id=$1 AND conversation_id=$2`, source, secondConversation).Scan(&secondNotice); err != nil {
 		t.Fatal(err)
@@ -340,7 +419,6 @@ func TestChatTriggerTaskResultScope(t *testing.T) {
 	if err := store.RegisterEngine(ctx, manager.Engine{ID: engine, HostID: "trigger-results", Endpoint: "http://127.0.0.1:1", Capacity: 10}); err != nil {
 		t.Fatal(err)
 	}
-	delegate := &manager.Delegation{Manager: m, Store: store, Secret: secret}
 	startChat := func(g string) manager.DelegationIdentity {
 		t.Helper()
 		msg, _, e := m.PostWebGroupMessage(ctx, w, member, g, "ask-for-trigger-result", manager.WebGroupPost{Text: "刚才那次任务为什么失败", MentionAgentIDs: []string{agent}})
@@ -365,44 +443,48 @@ func TestChatTriggerTaskResultScope(t *testing.T) {
 		id.InputID = input
 		return id
 	}
-	call := func(id manager.DelegationIdentity, args string) string {
-		t.Helper()
-		out, _ := taskdelegation.InvokeCLI(ctx, delegate, id, "get_trigger_run_result", false, false, []byte(args))
-		raw, err := json.Marshal(out)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return string(raw)
-	}
 	token := startChat(group)
-	exact := fmt.Sprintf(`{"notification_id":%q}`, notice)
-	for _, args := range []string{`{}`, exact} {
-		reply := call(token, args)
-		if !strings.Contains(reply, notice) || !strings.Contains(reply, "执行事件保存失败") ||
-			!strings.Contains(reply, `"outcome":"failed"`) || strings.Contains(reply, "private") || strings.Contains(reply, reminderNotice) || strings.Contains(reply, secondNotice) {
-			t.Fatal(reply)
-		}
-	}
 	secondToken := startChat(secondGroup)
-	secondExact := fmt.Sprintf(`{"notification_id":%q}`, secondNotice)
-	for _, args := range []string{`{}`, secondExact} {
-		if reply := call(secondToken, args); !strings.Contains(reply, secondNotice) || !strings.Contains(reply, "执行事件保存失败") || strings.Contains(reply, notice) {
-			t.Fatal(reply)
+	work := func(id manager.DelegationIdentity) manager.WorkScope {
+		return manager.WorkScope{Identity: id, InputID: id.InputID}
+	}
+	query := manager.WorkArguments{TaskID: task}
+	for id, expected := range map[manager.DelegationIdentity]string{token: "甲群回告", secondToken: "乙群回告"} {
+		raw, e := store.WorkTool(ctx, work(id), "get_card", query)
+		if e != nil {
+			t.Fatal(e)
+		}
+		var result map[string]any
+		channelTestRequire(t, json.Unmarshal(raw.(json.RawMessage), &result))
+		if result["result"] != expected || result["published_at"] == nil || result["result_status"] != "failed" || result["can_manage"] != false || result["requirements"] != nil || result["business_state"] == nil || strings.Contains(string(raw.(json.RawMessage)), "private") {
+			t.Fatal(result)
+		}
+		list, e := store.WorkTool(ctx, work(id), "list_task_cards", manager.WorkArguments{})
+		channelTestRequire(t, e)
+		data, e := json.Marshal(list)
+		channelTestRequire(t, e)
+		if !strings.Contains(string(data), expected) || strings.Contains(string(data), "private") || strings.Contains(string(data), "fixed reminder") {
+			t.Fatal(string(data))
+		}
+		if _, e = store.WorkTool(ctx, work(id), "stop_card", query); e == nil {
+			t.Fatal("group member stopped trigger")
 		}
 	}
-	if reply := call(secondToken, exact); !strings.Contains(reply, "resource_not_found") {
-		t.Fatal(reply)
+	other := startChat(otherGroup)
+	if _, e := store.WorkTool(ctx, work(other), "get_card", query); e == nil {
+		t.Fatal("other group saw card")
 	}
-	if reply := call(token, fmt.Sprintf(`{"notification_id":%q}`, reminderNotice)); !strings.Contains(reply, "resource_not_found") {
-		t.Fatal(reply)
-	}
-	if reply := call(startChat(otherGroup), exact); !strings.Contains(reply, "resource_not_found") {
-		t.Fatal(reply)
+	channelTestRequire(t, m.ChangeCardFollower(ctx, w, owner, task, manager.CardFollowerChange{ID: secondGroup, Kind: "web_group", Version: 1, Remove: true}))
+	if _, e := store.WorkTool(ctx, work(secondToken), "get_card", query); e == nil {
+		t.Fatal("revoked group saw card")
 	}
 	reviewExec(t, db, `UPDATE manager_trigger_notifications SET status='unknown' WHERE id=$1`, notice)
-	if reply := call(token, exact); !strings.Contains(reply, "resource_not_found") {
-		t.Fatal(reply)
+	raw, err := store.WorkTool(ctx, work(token), "get_card", query)
+	channelTestRequire(t, err)
+	if strings.Contains(string(raw.(json.RawMessage)), "甲群回告") {
+		t.Fatal("unconfirmed delivery disclosed")
 	}
+
 }
 
 func TestTriggerNotificationReceiptUnknownNeverResends(t *testing.T) {
@@ -411,19 +493,17 @@ func TestTriggerNotificationReceiptUnknownNeverResends(t *testing.T) {
 	endNoticeExecution(t, db, input)
 	const summary = "**代码变更**\n\n- 提交 `40d77a3`\n  - token=secret"
 	reviewExec(t, db, `UPDATE manager_turns SET result_summary=$2 WHERE input_id=$1`, input, summary)
-	// Keep the source immutable but choose an external snapshot before discovery.
-	if _, e := db.Exec(`UPDATE manager_trigger_notification_targets SET target=target||'{"provider":"feishu","binding_id":"11111111-1111-4111-8111-111111111111","chat_id":"real-group","generation":1}'::jsonb`); e != nil {
-		t.Fatal(e)
-	}
-	if e := store.MaterializeTriggerNotifications(ctx); e != nil {
-		t.Fatal(e)
-	}
+	// Simulate the IM outbox after the report turn. Delivery receipts do not
+	// depend on the original execution or a second model run.
+	reviewExec(t, db, `INSERT INTO manager_trigger_notifications(id,task_id,source_input_id,conversation_id,trigger_id,trigger_version,target,text,result_status,content_format)
+ SELECT gen_random_uuid(),task_id,$1,conversation_id,trigger_id,trigger_version,target||'{"provider":"feishu","binding_id":"11111111-1111-4111-8111-111111111111","chat_id":"real-group","generation":1}'::jsonb,
+ $2,'completed','markdown' FROM manager_trigger_notification_targets`, input, strings.ReplaceAll(summary, "token=secret", "[已隐藏]"))
 	ds, e := store.ClaimTriggerNotifications(ctx, 10)
 	if e != nil || len(ds) != 1 {
 		t.Fatal(ds, e)
 	}
 	d := ds[0]
-	const want = "[系统消息] Webhook · event · action create_task\n本次执行已结束（不代表整项任务完成）\n**代码变更**\n\n- 提交 `40d77a3`\n  - [已隐藏]"
+	const want = "**代码变更**\n\n- 提交 `40d77a3`\n  - [已隐藏]"
 	if d.Format != "markdown" || d.Text != want || d.ArtifactID != "" || d.Provider != "feishu" || d.ChatID != "real-group" {
 		t.Fatalf("unexpected claimed notification: format=%q provider=%q chat=%q text=%q", d.Format, d.Provider, d.ChatID, d.Text)
 	}
@@ -488,6 +568,7 @@ func TestTriggerNoticeUsesAdmittedDestinationNotOriginalManager(t *testing.T) {
 	if err := store.MaterializeTriggerNotifications(ctx); err != nil {
 		t.Fatal(err)
 	}
+	finishGroupReport(t, store, input, conv, "已汇报")
 	var status, dest string
 	if err := db.QueryRow(`SELECT status,target->>'web_group_id' FROM manager_trigger_notifications WHERE source_input_id=$1`, input).Scan(&status, &dest); err != nil || status != "sent" || dest != group {
 		t.Fatal(status, dest, err)

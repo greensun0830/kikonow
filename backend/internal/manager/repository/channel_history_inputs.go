@@ -27,6 +27,13 @@ func (t *sessionTx) insertChannelHistory(current service.Input) (int, error) {
 	if err != nil {
 		return 0, err
 	}
+	// Keep the latest optional history that fits, always reserving the trigger.
+	if room := max(0, service.ChatContextLimit-t.state.Session.Execution.QueuedInputCount); len(items) > room {
+		if t.store != nil {
+			t.store.channelLog(t.ctx, "channel.history_truncated", "inbox_id", actor.InboxID, "selected", room, "available", len(items))
+		}
+		items = items[len(items)-room:]
+	}
 	for _, item := range items {
 		isUser := item.RecordKey != "" || item.SenderType == "" || item.SenderType == "user"
 		name, mentions, e := t.channelPresentation(item.SenderID, service.ChannelMessageMetadata{SenderName: item.SenderName, SenderTenant: item.SenderTenant, SenderIDType: item.SenderIDType, Mentions: item.Mentions}, isUser && item.RecordKey == "")
@@ -80,6 +87,18 @@ func channelHistoryInputText(item service.ChannelHistoryItem) string {
 
 // Render the current channel message from trusted inbox metadata rather than
 // accepting a client-supplied speaker identity.
+func (t *sessionTx) prepareInputText(input service.Input, webPrefix string) (string, error) {
+	if webPrefix != "" {
+		return input.Text, nil
+	}
+	if _, ok := service.ChannelActorFrom(t.ctx); ok && t.state.Session.Mode == "chat" {
+		if err := flushHumanDMContext(t.ctx, t.tx, t.target.Workspace, t.target.Session, t.target.Conversation); err != nil {
+			return "", err
+		}
+	}
+	return t.channelInputText(input)
+}
+
 func (t *sessionTx) channelInputText(input service.Input) (string, error) {
 	if input.SourceKind != "" && input.SourceKind != "user" {
 		return "[系统消息]" + strings.TrimPrefix(input.Text, "[系统消息]"), nil

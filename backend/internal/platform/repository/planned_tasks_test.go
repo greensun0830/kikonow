@@ -3,8 +3,8 @@ package repository
 import (
 	"context"
 	"database/sql"
-	"encoding/json"
 	delegation "github.com/unrealm-ai/kikonow/backend/internal/manager/mcp/taskdelegation"
+	"github.com/unrealm-ai/kikonow/backend/internal/manager/mcp/workitems"
 	repository "github.com/unrealm-ai/kikonow/backend/internal/manager/repository"
 	manager "github.com/unrealm-ai/kikonow/backend/internal/manager/service"
 	"github.com/unrealm-ai/kikonow/backend/internal/platform/service"
@@ -384,7 +384,8 @@ func TestDelegationFiltersAndEvidenceReceipts(t *testing.T) {
 }
 
 func TestPlannedTaskMCPProtocolAndRemovedTargetTool(t *testing.T) {
-	db, _, d, scope := plannedFixture(t)
+	store, _, d, scope := plannedCardChat(t)
+	db := store.DB
 	d.Secret = strings.Repeat("s", 40)
 	token, err := manager.SignDelegation(d.Secret, scope.Identity)
 	if err != nil {
@@ -412,21 +413,29 @@ func TestPlannedTaskMCPProtocolAndRemovedTargetTool(t *testing.T) {
 	if strings.Contains(list, "task_delegation_list_targets") || strings.Contains(list, `"session_id"`) || strings.Contains(list, "task_card_todo_cancel") {
 		t.Fatal("wrong tool surface", list)
 	}
-	callCLI := func(op, rawArgs string) string {
-		t.Helper()
-		id := scope.Identity
-		id.InputID = scope.InputID
-		out, status := delegation.InvokeCLI(t.Context(), d, id, op, false, true, []byte(rawArgs))
-		raw, e := json.Marshal(out)
-		if e != nil {
-			t.Fatal(e)
-		}
-		if status != http.StatusOK {
-			t.Fatalf("%s status=%d body=%s", op, status, raw)
-		}
-		return string(raw)
+	mux := http.NewServeMux()
+	if err = workitems.Register(mux, store, d.Secret); err != nil {
+		t.Fatal(err)
 	}
-	result := callCLI("create_todo", `{"instruction":"deferred"}`)
+	workToken, err := manager.SignWorkTool(d.Secret, "mcp-task-cards", scope.InputID, scope.Identity)
+	if err != nil {
+		t.Fatal(err)
+	}
+	card := func(name, args string) string {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodPost, "/mcp/work-items/task-cards", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"`+name+`","arguments":`+args+`}}`))
+		req.Header.Set("Authorization", "Bearer "+workToken)
+		req.Header.Set(manager.WorkInputHeader, scope.InputID)
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Accept", "application/json, text/event-stream")
+		w := httptest.NewRecorder()
+		mux.ServeHTTP(w, req)
+		if w.Code != http.StatusOK || strings.Contains(w.Body.String(), `"isError":true`) {
+			t.Fatal(w.Code, w.Body.String())
+		}
+		return w.Body.String()
+	}
+	result := card("task_card_create", `{"title":"deferred","goal":"deferred","request_key":"later","defer_start":true}`)
 	if !strings.Contains(result, "planned") || strings.Contains(result, `"accepted":true`) {
 		t.Fatal(result)
 	}
@@ -434,16 +443,20 @@ func TestPlannedTaskMCPProtocolAndRemovedTargetTool(t *testing.T) {
 	if err = db.QueryRow(`SELECT id FROM manager_tasks WHERE source_chat_session_id=$1`, scope.Identity.SessionID).Scan(&task); err != nil {
 		t.Fatal(err)
 	}
-	result = call("tools/call", `{"name":"task_delegation_get_session","arguments":{"task_id":"`+task+`"}}`)
-	if strings.Contains(result, `"isError":true`) || !strings.Contains(result, `"instruction":"deferred"`) {
+	result = card("task_card_list", `{"planning_state":"planned"}`)
+	if !strings.Contains(result, task) || !strings.Contains(result, `"planning_version":"1"`) {
 		t.Fatal(result)
 	}
-	result = callCLI("supplement_todo", `{"task_id":"`+task+`","expected_version":"1","instruction":"replacement"}`)
-	if !strings.Contains(result, `"instruction":"replacement"`) {
+	result = card("task_card_get", `{"task_id":"`+task+`"}`)
+	if !strings.Contains(result, `"instruction":"deferred"`) {
 		t.Fatal(result)
 	}
-	result = callCLI("start_todo", `{"task_id":"`+task+`","expected_version":"2"}`)
-	if !strings.Contains(result, "started") {
+	result = card("task_card_supplement", `{"task_id":"`+task+`","expected_version":"1","changes":"extra"}`)
+	if !strings.Contains(result, `"planning_version":"2"`) || !strings.Contains(result, `deferred\nextra`) {
+		t.Fatal(result)
+	}
+	result = call("tools/call", `{"name":"task_card_start_sub_session","arguments":{"task_id":"`+task+`","expected_version":"2"}}`)
+	if !strings.Contains(result, `"accepted":true`) || !strings.Contains(result, `"sub_session_id"`) {
 		t.Fatal(result)
 	}
 

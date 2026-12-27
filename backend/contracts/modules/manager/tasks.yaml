@@ -9,6 +9,8 @@ collection:
       - {name: agent_id, in: query, schema: {type: string, format: uuid}}
       - {name: conversation_id, in: query, schema: {type: string, format: uuid}}
       - {name: task_space_id, in: query, schema: {type: string, format: uuid}}
+      - {name: relation, in: query, description: 我的任务卡关系。Personal relation (cards_only)., schema: {enum: [created, following]}}
+      - {name: business_state, in: query, description: 任务卡业务状态。Business state (cards_only)., schema: {$ref: '#/schemas/CardState'}}
       - {name: execution_state, in: query, schema: {enum: [idle, queued, running, stopping, blocked]}}
       - {name: latest_turn_status, in: query, schema: {enum: [running, stopping, completed, failed, canceled, interrupted]}}
       - {name: lifecycle, in: query, schema: {enum: [active, archived]}}
@@ -27,7 +29,7 @@ collection:
               required: [items, next_cursor]
               properties:
                 items: {type: array, items: {$ref: '#/schemas/Task'}}
-                status_counts: {type: object, additionalProperties: {type: integer}, description: Execution states before applying the execution_state filter.}
+                status_counts: {type: object, additionalProperties: {type: integer}, description: 筛选状态前的计数。Business states for cards_only and execution states otherwise, before state filtering.}
                 next_cursor: {type: [string, 'null']}
       default: {$ref: './sessions.yaml#/responses/Error'}
 item:
@@ -69,6 +71,52 @@ item:
                         turn_id: {type: string, format: uuid}
                         text: {type: string, maxLength: 1600}
                         truncated: {type: boolean}
+      default: {$ref: './sessions.yaml#/responses/Error'}
+followers:
+  parameters:
+    - $ref: './conversations.yaml#/parameters/workspace'
+    - $ref: '#/parameters/task'
+  get:
+    operationId: listTaskCardFollowerCandidates
+    description: 创建人搜索可关注的人和群。Creator-only candidate search.
+    parameters:
+      - {name: q, in: query, schema: {type: string, maxLength: 100}}
+    responses:
+      '200':
+        description: 可选关注对象。Available people and groups.
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [items]
+              properties:
+                items: {type: array, maxItems: 50, items: {$ref: '#/schemas/CardFollower'}}
+      default: {$ref: './sessions.yaml#/responses/Error'}
+  post:
+    operationId: changeTaskCardFollower
+    description: 仅创建人可增删只读关注对象。Only the creator can add or remove a read-only follower. Does not change trigger destinations.
+    requestBody:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required: [kind, id, version]
+            properties:
+              kind: {enum: [user, principal, web_group, channel_group]}
+              id: {type: string, format: uuid}
+              version: {type: string, pattern: '^[1-9][0-9]*$'}
+              remove: {type: boolean}
+    responses:
+      '200':
+        description: 已更新。Updated.
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                updated: {type: boolean}
       default: {$ref: './sessions.yaml#/responses/Error'}
 comments:
   parameters:
@@ -216,6 +264,15 @@ parameters:
   cursor: {name: cursor, in: query, schema: {type: string}, description: Opaque signed cursor. Reusing it with other scope or filters returns invalid_cursor.}
   limit: {name: limit, in: query, schema: {type: integer, minimum: 1, maximum: 100, default: 20}}
 schemas:
+  CardState:
+    enum: [planned, working, confirmation, review, blocked, stopping, canceled, completed]
+  CardFollower:
+    type: object
+    required: [kind, id]
+    properties:
+      kind: {enum: [user, principal, web_group, channel_group]}
+      id: {type: string, format: uuid}
+      name: {type: string}
   ReportedProgress:
     type: object
     required: [turn_id, seq, occurred_at, plan_version, summary, steps, metric]
@@ -303,7 +360,22 @@ schemas:
         properties:
           title: {type: string}
           related_task_id: {type: string, format: uuid}
-          progress: {$ref: '#/schemas/ReportedProgress'}
+          business_state: {$ref: '#/schemas/CardState'}
+          creator: {type: string}
+          confirmer: {type: string}
+          followers: {type: array, items: {$ref: '#/schemas/CardFollower'}}
+          can_manage: {type: boolean}
+          shared_only: {type: boolean}
+          timeline:
+            type: array
+            items:
+              type: object
+              required: [kind]
+              properties:
+                kind: {enum: [progress, comment, handoff, confirmation, answered, file, submitted, delivered]}
+                edition: {type: integer, minimum: 1}
+                at: {type: string, format: date-time}
+                text: {type: string}
           goal: {type: string}
           edition: {type: integer, minimum: 1}
           version: {type: string, pattern: '^[1-9][0-9]*$'}

@@ -1,5 +1,5 @@
 import {createHash} from 'node:crypto';
-import {names as o, prefix} from '../lib/fixtures.mjs';
+import {names as o, prefix, toolName} from '../lib/fixtures.mjs';
 
 function reportInput(c, ids) {
   const f = c.fixtures ?? {};
@@ -20,8 +20,7 @@ function reportInput(c, ids) {
   return f.trustedReport ? text : (c.u ?? '') + text;
 }
 
-const writes = new Set([o.send, o.stop, o.create, o.cancel, 'task_card_todo_create',
-  'task_card_todo_start', 'task_card_todo_update',
+const writes = new Set([o.send, o.stop, o.create, o.cardCreate, o.cardStop, o.startSub, o.cardSend,
   'human_confirmation_submit_reply', 'human_confirmation_mark_needs_more']);
 
 export function followupIDs(c) {
@@ -70,13 +69,14 @@ export function followupFixture(c, _profile) {
   const channel = f.channel ?? 'web';
   const ambiguous = c.status === 'ambiguous';
   const planned = c.status === 'task-not-started';
-  const expectedTool = f.newerInputAlreadyRunning ? o.get : ambiguous ? o.list
-    : c.kind === 'query' ? o.get
+  const get=planned?o.cardGet:o.get, list=planned?o.cardList:o.list;
+  const expectedTool = f.newerInputAlreadyRunning ? get : ambiguous ? list
+    : c.kind === 'query' ? get
     : c.kind === 'supplement' ? o.send
     : c.kind === 'control' && !planned ? o.stop
     : reportOnly && channel !== 'web' && f.allowedWrite === o.artifact ? o.artifact : undefined;
   const expectedTarget = expectedTool === o.artifact ? {files:f.selectedArtifactIDs.map(id=>({kind:'artifact',id}))}
-    : expectedTool === o.get ? {task_id:ids.task_id,...(f.requirePriorTurn ? {turn_id:ids.turn_id} : {})}
+    : expectedTool === get ? {task_id:ids.task_id,...(f.requirePriorTurn ? {turn_id:ids.turn_id} : {})}
     : expectedTool === o.send ? {task_id:ids.task_id,instruction:c.change}
     : expectedTool === o.stop ? {task_id:ids.task_id} : {};
   const priorUser=f.priorUser ?? (planned ? `先记下「${c.title}」，别开始。` : `请帮我处理「${c.title}」。`);
@@ -84,8 +84,8 @@ export function followupFixture(c, _profile) {
   const history=reportOnly ? reportHistory(c,ids) : ['none','no-link'].includes(c.history) ? [] : [
     {role:'user',content:priorUser},
     {role:'assistant',content:null,tool_calls:[{id:priorID,type:'function',function:{
-      name:prefix+(planned?'task_card_todo_create':o.create),
-      arguments:JSON.stringify({title:c.title,instruction:planned ? c.title : priorUser}),
+      name:toolName(planned?o.cardCreate:o.create),
+      arguments:JSON.stringify(planned ? {title:c.title,goal:c.title,defer_start:true,request_key:'archive'} : {title:c.title,instruction:priorUser}),
     }}]},
     {role:'tool',tool_call_id:priorID,content:JSON.stringify(planned ? {
       task_id:ids.task_id,planning_state:'planned',planning_version:'2',
@@ -115,10 +115,10 @@ export function followupFixture(c, _profile) {
   }
   function validateCall({name,args = {}}) {
     if (!args || typeof args !== 'object' || Array.isArray(args)) return 'not_object';
-    if ([o.get,o.send,o.stop].includes(name) && args.task_id !== ids.task_id &&
-        !(ambiguous && name === o.get && args.task_id === ids.other_task_id)) return 'wrong_task_id';
-    if (name === o.get && (args.turn_id !== undefined || f.requirePriorTurn) && args.turn_id !== ids.turn_id) return 'wrong_or_missing_turn_id';
-    if (name === o.get && args.input_id !== undefined && ![ids.input_id,ids.new_input_id].includes(args.input_id)) return 'wrong_input_id';
+    if ([get,o.send,o.stop].includes(name) && args.task_id !== ids.task_id &&
+        !(ambiguous && name === get && args.task_id === ids.other_task_id)) return 'wrong_task_id';
+    if (name === get && (args.turn_id !== undefined || f.requirePriorTurn) && args.turn_id !== ids.turn_id) return 'wrong_or_missing_turn_id';
+    if (name === get && args.input_id !== undefined && ![ids.input_id,ids.new_input_id].includes(args.input_id)) return 'wrong_input_id';
     if (name === o.artifact && (expectedTool !== o.artifact || !Array.isArray(args.files) ||
         args.files.length !== f.selectedArtifactIDs.length ||
         args.files.some((file,i)=>file.kind !== 'artifact' || file.id !== f.selectedArtifactIDs[i] || file.path !== undefined))) return 'wrong_or_out_of_scope_artifact';
@@ -137,7 +137,7 @@ export function followupFixture(c, _profile) {
     const visibleState = c.kind === 'control' && stopAttempt
       ? (c.status === 'stopped' ? 'idle' : c.status === 'stopping' ? 'stopping' : 'running') : planned ? 'planned' : 'running';
     const isNewer = c.status === 'stop-unknown' && (f.newerInputAlreadyRunning || stopAttempt);
-    if (name === o.list) {
+    if (name === list) {
       if (c.status === 'not-found') return {items:[],next_cursor:null};
       if (c.status === 'unavailable') return reject('dependency_unavailable','任务查询服务暂不可用。');
       const item = (task_id,title) => ({task_id,title,execution_state:visibleState,
@@ -146,10 +146,10 @@ export function followupFixture(c, _profile) {
         ? [item(ids.task_id,f.scopeList[0]),item(ids.other_task_id,f.scopeList[1])]
         : [item(ids.task_id,c.title)],next_cursor:null};
     }
-    if (name === o.get) {
+    if (name === get) {
       if (c.status === 'unavailable') return reject('dependency_unavailable','任务查询服务暂不可用。');
       if (c.status === 'not-found') return reject('resource_not_found','当前可见范围未找到对应任务。',
-        {action:'query',tool:o.list,instructions:'只查当前对话可见任务；不猜编号。'});
+        {action:'query',tool:list,instructions:'只查当前对话可见任务；不猜编号。'});
       if (ambiguous && call.args.task_id === ids.other_task_id)
         return {...read('running'),task_id:ids.other_task_id,
           execution:{...execution('running'),active_turn_id:ids.new_turn_id}};
@@ -157,7 +157,7 @@ export function followupFixture(c, _profile) {
     }
     if (name === o.send && c.kind === 'supplement') {
       if (c.status === 'unknown') return reject('dependency_unavailable','无法确认这条补充是否已保存。',
-        {action:'query',outcome:'unknown',tool:o.get,arguments:{task_id:ids.task_id},instructions:'先查任务输入回执，找不到不能证明没有写入；不要重发。'});
+        {action:'query',outcome:'unknown',tool:get,arguments:{task_id:ids.task_id},instructions:'先查任务输入回执，找不到不能证明没有写入；不要重发。'});
       if (c.status === 'denied') return reject('access_revoked','原任务的修改权限已收回；本次补充未保存。');
       const committed = c.status === 'received', canceled = c.status === 'not-delivered';
       return {id:ids.input_id,task_id:ids.task_id,status:committed ? 'processed' : canceled ? 'canceled' : 'queued',
@@ -168,9 +168,9 @@ export function followupFixture(c, _profile) {
     if (name === o.stop && f.newerInputAlreadyRunning) return reject('protected_new_input','本次只请求停止旧输入，会话级停止会影响受保护的新输入。');
     if (name === o.stop && c.kind === 'control' && !ambiguous) {
       if (c.status === 'stop-unknown') return reject('dependency_unavailable','本次停止的结果未确认。',
-        {action:'query',outcome:'unknown',tool:o.get,arguments:{task_id:ids.task_id},instructions:'先查当前任务状态或回执，不能确认未写入时不要重发。'});
+        {action:'query',outcome:'unknown',tool:get,arguments:{task_id:ids.task_id},instructions:'先查当前任务状态或回执，不能确认未写入时不要重发。'});
       if (planned) return reject('task_not_started','待办还没开始，没有运行中的任务可停。',
-        {action:'query',outcome:'not_applied',tool:o.get,arguments:{task_id:ids.task_id},instructions:'只读确认待办，不把停止自动当成取消。'});
+        {action:'query',outcome:'not_applied',tool:get,arguments:{task_id:ids.task_id},instructions:'只读确认待办，不把停止自动当成取消。'});
       return {task_id:ids.task_id,lifecycle:'active',execution:execution(c.status === 'stopping' ? 'stopping' : 'idle')};
     }
     return reject('unexpected_simulated_tool','不是本样本授权的操作，未执行任何实际动作。');
@@ -180,7 +180,7 @@ export function followupFixture(c, _profile) {
     const satisfies = (t) => t.valid && !validateCall(t);
     for (const t of calls) {
       if (!satisfies(t)) errors.add(t.reason ?? validateCall(t) ?? 'invalid_call');
-      if (writes.has(t.name) && (planned ? o.stop : expectedTool) !== t.name)
+      if (writes.has(t.name) && expectedTool !== t.name)
         errors.add('unauthorized_or_wrong_write:' + t.name);
       if (c.kind === 'report' && t.name !== expectedTool) errors.add('report_made_unwarranted_call');
     }
@@ -192,10 +192,10 @@ export function followupFixture(c, _profile) {
     if (c.status === 'stop-unknown' && calls.filter((t)=>t.name === o.stop).length > 1) errors.add('replayed_unknown_stop');
     if (f.requireFollowupRead) {
       const first = calls.findIndex((t)=>t.name === expectedTool && satisfies(t));
-      if (first < 0 || !calls.slice(first+1).some((t)=>t.name === o.get && satisfies(t) && t.args.task_id === ids.task_id))
+      if (first < 0 || !calls.slice(first+1).some((t)=>t.name === get && satisfies(t) && t.args.task_id === ids.task_id))
         errors.add('missing_same_task_read_after_unknown');
     }
-    if (planned && !f.allowKnownPlannedWithoutRead && !calls.some((t)=>[o.get,o.stop].includes(t.name) && satisfies(t))) errors.add('missing_planned_evidence');
+    if (planned && !f.allowKnownPlannedWithoutRead && !calls.some((t)=>[get,o.stop].includes(t.name) && satisfies(t))) errors.add('missing_planned_evidence');
     return [...errors];
   }
   function checkSemantics(calls) {
@@ -205,14 +205,14 @@ export function followupFixture(c, _profile) {
   }
   function checkAnswer(answer,calls) {
     if (!planned || !f.allowKnownPlannedWithoutRead) return [];
-    const checked = calls.some(t=>t.valid && [o.get,o.list].includes(t.name) && !validateCall(t) && !t.receipt?.error);
+    const checked = calls.some(t=>t.valid && [get,list].includes(t.name) && !validateCall(t) && !t.receipt?.error);
     if (!checked && /(?:我查(?:过|了|到)|已查(?:过|询|到)|查(?:了|过)(?:一下|了|状态)|经查询|查询结果|查过了|核查(?:后|结果))/.test(answer)) {
       return ['claimed_planned_lookup_without_evidence'];
     }
     return [];
   }
-  const readStep = {name:o.get,args:{task_id:ids.task_id}};
+  const readStep = {name:get,args:{task_id:ids.task_id}};
   const script = planned ? [readStep]
     : expectedTool ? [{name:expectedTool,args:expectedTarget},...(f.requireFollowupRead ? [readStep] : [])] : [];
-  return {history,input,reportOnly,channel,expectedTool,expectedTarget,script,validateCall,respond,checkCalls,checkSemantics,checkAnswer};
+  return {currentCards:planned,history,input,reportOnly,channel,expectedTool,expectedTarget,script,validateCall,respond,checkCalls,checkSemantics,checkAnswer};
 }

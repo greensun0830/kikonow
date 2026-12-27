@@ -29,7 +29,7 @@ const taskColumns = publicSessionColumns + `,k.id,k.created_at,a.name,a.avatar,k
  AND e.event->>'turn_id'=COALESCE(s.active_turn_id::text,lt.value->>'id') ORDER BY e.seq DESC LIMIT 1),
  (SELECT g.status FROM platform_video_generations g WHERE g.task_id=k.id AND g.stop_revision=s.stop_revision
  AND g.status IN ('submitting','queued','in_progress','saving','pending_review') ORDER BY g.started_at DESC,g.id DESC LIMIT 1),
- CASE WHEN ed.task_id IS NOT NULL THEN jsonb_build_object('title',k.card_title,'goal',k.card_goal,'related_task_id',k.related_task_id,'edition',ed.edition,'version',k.card_version::text,'requirements',ed.requirements,'handoffs',` + cardHandoffHistory + `,'required_files',ed.required_files,'needs_acceptance',ed.needs_acceptance,'state',ed.state,'waiting_confirmation',EXISTS(SELECT FROM manager_human_requests r WHERE r.card_task_id=k.id AND r.card_gate_released_at IS NULL AND r.state IN ('preparing','pending','blocked','revised')),'result',ed.result,'progress',ed.progress-'request_digest'-'metric_key'-'supporting_files'-'supporting_facts',
+ CASE WHEN ed.task_id IS NOT NULL THEN jsonb_build_object('business_state',` + cardBusinessState + `,'title',k.card_title,'goal',k.card_goal,'related_task_id',k.related_task_id,'edition',ed.edition,'version',k.card_version::text,'requirements',ed.requirements,'handoffs',` + cardHandoffHistory + `,'required_files',ed.required_files,'needs_acceptance',ed.needs_acceptance,'state',ed.state,'waiting_confirmation',EXISTS(SELECT FROM manager_human_requests r WHERE r.card_task_id=k.id AND r.card_edition=k.card_edition AND r.card_gate_released_at IS NULL AND r.state IN ('preparing','pending','blocked','revised')),'result',ed.result,'progress',ed.progress-'request_digest'-'metric_key'-'supporting_files'-'supporting_facts',
  'supporting_facts',COALESCE((SELECT jsonb_agg(entry-'turn_id') FROM jsonb_array_elements(COALESCE(ed.progress->'supporting_facts','[]')) entry),'[]'),
  'supporting_materials',COALESCE((SELECT jsonb_agg(entry-'digest'-'session_id') FROM jsonb_array_elements(COALESCE(ed.progress->'supporting_files','[]')) entry),'[]'),
  'files',COALESCE((SELECT jsonb_agg(` + fileFields + `||jsonb_build_object('edition',ca.edition) ORDER BY ca.edition DESC,f.created_at,f.id)
@@ -172,22 +172,33 @@ const relatedWork = ` FROM manager_work_items w WHERE w.workspace_id=s.workspace
  AND ` + boardVisible
 const taskReadColumns = taskColumns + `,(SELECT w.id` + relatedWork + ` ORDER BY w.created_at DESC,w.id DESC LIMIT 1)`
 
-func taskSelection(ctx context.Context, actor string, webCards bool) string {
+func taskSelection(ctx context.Context, actor string, f service.TaskFilter) string {
 	access := sessionRead(ctx, actor)
-	if webCards {
+	title := "COALESCE(k.card_title,s.title,'')"
+	if webCardsScope(ctx, f.CardsOnly) {
+		title = "CASE WHEN k.trigger_id IS NOT NULL AND NOT COALESCE((" + access + " OR " + webCardAccess + "),false) THEN '触发任务' ELSE " + title + " END"
 		access = "(" + access + " OR (k.card_title IS NOT NULL AND $5='' AND ($8='' OR (" + businessCardSpace + ")::text=$8) AND $9='' AND " + webCardAccess + "))"
+		// Private execution and relationship filters cannot probe a shared card.
+		if f.Conversation == "" && f.TaskSpace == "" && f.WorkItem == "" && f.LatestTurnStatus == "" && f.ExecutionState == "" && f.Lifecycle == "" {
+			access = "(" + access + " OR " + webFollower + ")"
+		}
 	}
 	return taskFrom + ` WHERE s.workspace_id=$1 AND ` + access + `
- AND p.debug_package_ids IS NULL AND ($3='' OR position(lower($3) in lower(COALESCE(k.card_title,s.title,'')))>0 OR k.id::text=lower($3))
+ AND p.debug_package_ids IS NULL AND ($3='' OR position(lower($3) in lower(` + title + `))>0 OR k.id::text=lower($3))
  AND ($4='' OR s.agent_id::text=$4) AND ($5='' OR s.conversation_id::text=$5)
  AND ($6='' OR lt.value->>'status'=$6) AND ($7='' OR s.lifecycle=$7) AND ($8='' OR (CASE WHEN k.card_title IS NULL THEN s.task_space_id ELSE (` + businessCardSpace + `) END)::text=$8)
- AND ($9='' OR EXISTS(SELECT 1` + relatedWork + ` AND w.id=NULLIF($9,'')::uuid)) AND (NOT $10 OR k.card_title IS NOT NULL)`
+ AND ($9='' OR EXISTS(SELECT 1` + relatedWork + ` AND w.id=NULLIF($9,'')::uuid)) AND (NOT $10 OR k.card_title IS NOT NULL)
+ AND ($11='' OR ($11='created' AND k.card_creator_user_id=$2) OR ($11='following' AND ` + webFollower + `))`
 }
 func taskArgs(w, actor string, f service.TaskFilter) []any {
-	return []any{w, actor, f.Q, f.Agent, f.Conversation, f.LatestTurnStatus, f.Lifecycle, f.TaskSpace, f.WorkItem, f.CardsOnly}
+	return []any{w, actor, f.Q, f.Agent, f.Conversation, f.LatestTurnStatus, f.Lifecycle, f.TaskSpace, f.WorkItem, f.CardsOnly, f.Relation}
 }
 func (s *Store) TaskCounts(ctx context.Context, w, actor string, f service.TaskFilter) (map[string]int, error) {
-	rows, err := s.DB.QueryContext(ctx, `SELECT `+cardExecution+`, count(*)`+taskSelection(ctx, actor, webCardsScope(ctx, f.CardsOnly))+` GROUP BY 1`, taskArgs(w, actor, f)...)
+	state := cardExecution
+	if f.CardsOnly {
+		state = cardBusinessState
+	}
+	rows, err := s.DB.QueryContext(ctx, `SELECT `+state+`, count(*)`+taskSelection(ctx, actor, f)+` GROUP BY 1`, taskArgs(w, actor, f)...)
 	return readStatusCounts(rows, err)
 }
 func readStatusCounts(rows *sql.Rows, err error) (map[string]int, error) {
@@ -207,15 +218,20 @@ func readStatusCounts(rows *sql.Rows, err error) (map[string]int, error) {
 	return counts, rows.Err()
 }
 func (s *Store) Tasks(ctx context.Context, w, actor string, f service.TaskFilter) ([]service.Task, error) {
-	args := append(taskArgs(w, actor, f), f.ExecutionState, f.BeforeID, f.BeforeTime, f.Limit)
-	withCardView := webCardsScope(ctx, f.CardsOnly)
+	args := append(taskArgs(w, actor, f), f.ExecutionState, f.BeforeID, f.BeforeTime, f.Limit, f.BusinessState)
+	// The conversation sidebar mixes ordinary tasks and cards. Preserve its
+	// session-only selection and include the same creator actions as detail.
+	withCardView := webCardsScope(ctx, f.CardsOnly || f.Conversation != "")
 	columns := taskReadColumns
-	if withCardView {
-		columns += ", COALESCE((" + sessionRead(ctx, actor) + "),false), (" + webCardAdmin + " AND NOT manager_web_task_card_can_comment(k.id,$2))"
+	if withCardView && !f.CardsOnly {
+		columns += ", true, false, jsonb_build_object('can_manage', k.card_creator_user_id=$2)"
+	} else if withCardView {
+		columns += ", COALESCE((" + sessionRead(ctx, actor) + "),false), (" + webCardAdmin + " AND NOT manager_web_task_card_can_comment(k.id,$2)), " + webCardMetadata
 	}
-	rows, err := s.DB.QueryContext(ctx, `SELECT `+columns+taskSelection(ctx, actor, webCardsScope(ctx, f.CardsOnly))+`
- AND ($11='' OR (`+cardExecution+`)=$11) AND ($12='' OR (k.created_at,k.id)<($13::timestamptz,NULLIF($12,'')::uuid))
- ORDER BY k.created_at DESC,k.id DESC LIMIT $14`, args...)
+	rows, err := s.DB.QueryContext(ctx, `SELECT `+columns+taskSelection(ctx, actor, f)+`
+ AND ($12='' OR (`+cardExecution+`)=$12) AND ($13='' OR (k.created_at,k.id)<($14::timestamptz,NULLIF($13,'')::uuid))
+ AND ($16='' OR (`+cardBusinessState+`)=$16)
+ ORDER BY k.created_at DESC,k.id DESC LIMIT $15`, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -226,8 +242,12 @@ func (s *Store) Tasks(ctx context.Context, w, actor string, f service.TaskFilter
 	out := []service.Task{}
 	for rows.Next() {
 		var private, admin bool
-		v, e := scanTask(appendedScanner{scanner: rows, extra: []any{&private, &admin}})
+		var metadata []byte
+		v, e := scanTask(appendedScanner{scanner: rows, extra: []any{&private, &admin, &metadata}})
 		if e != nil {
+			return nil, e
+		}
+		if e = applyCardMetadata(&v, metadata, private); e != nil {
 			return nil, e
 		}
 		if !private || admin {
@@ -260,29 +280,46 @@ func (s *Store) Task(ctx context.Context, w, actor, id string) (service.TaskDeta
 	}
 	defer func() { _ = tx.Rollback() }() //nolint:errcheck // Commit owns success.
 	var workSpace, preparing, stopped, adminOnly bool
-	adminSQL := "false"
+	var metadata []byte
+	adminSQL := "false, NULL::jsonb"
 	if webCardsScope(ctx, true) {
-		adminSQL = "k.card_title IS NOT NULL AND " + webCardAdmin + " AND NOT manager_web_task_card_can_comment(k.id,$2)"
+		adminSQL = "k.card_title IS NOT NULL AND " + webCardAdmin + " AND NOT manager_web_task_card_can_comment(k.id,$2), " + webCardMetadata
 	}
 	row := tx.QueryRowContext(ctx, `SELECT `+taskReadColumns+`,EXISTS(SELECT 1 FROM manager_work_items wi WHERE wi.task_space_id=s.task_space_id),
- `+taskPreparingEnvironment+`,COALESCE(`+taskSettledStop+`,false),(`+adminSQL+`)`+taskFrom+` WHERE s.workspace_id=$1 AND `+sessionRead(ctx, actor)+` AND k.id=$3`, w, actor, id)
-	v, err := scanTask(appendedScanner{scanner: row, extra: []any{&workSpace, &preparing, &stopped, &adminOnly}})
+ `+taskPreparingEnvironment+`,COALESCE(`+taskSettledStop+`,false),`+adminSQL+taskFrom+` WHERE s.workspace_id=$1 AND `+sessionRead(ctx, actor)+` AND k.id=$3`, w, actor, id)
+	v, err := scanTask(appendedScanner{scanner: row, extra: []any{&workSpace, &preparing, &stopped, &adminOnly, &metadata}})
 	var notFound *service.Error
 	if errors.As(err, &notFound) && notFound.Code == "resource_not_found" && webCardsScope(ctx, true) {
 		var admin bool
-		shared := tx.QueryRowContext(ctx, `SELECT `+taskReadColumns+`, (`+webCardAdmin+` AND NOT manager_web_task_card_can_comment(k.id,$2))`+taskFrom+`
-   WHERE s.workspace_id=$1 AND k.id=$3 AND k.card_title IS NOT NULL AND `+webCardAccess, w, actor, id)
-		v, err = scanTask(appendedScanner{scanner: shared, extra: []any{&admin}})
+		shared := tx.QueryRowContext(ctx, `SELECT `+taskReadColumns+`, (`+webCardAdmin+` AND NOT manager_web_task_card_can_comment(k.id,$2)),`+webCardMetadata+taskFrom+`
+   WHERE s.workspace_id=$1 AND k.id=$3 AND k.card_title IS NOT NULL AND (`+webCardAccess+` OR `+webFollower+`)`, w, actor, id)
+		v, err = scanTask(appendedScanner{scanner: shared, extra: []any{&admin, &metadata}})
 		v.AdminCardRead = admin
 		if err != nil {
 			return out, visibleError(err)
 		}
+		if err = applyCardMetadata(&v, metadata, false); err != nil {
+			return out, err
+		}
 		out.Task = webCardFacts(v)
+		if !v.Card.SharedOnly {
+			if err = loadCardTimeline(ctx, tx, &out.Task); err != nil {
+				return out, err
+			}
+		}
 		return out, tx.Commit()
 	}
 
 	if err != nil {
 		return out, err
+	}
+	if err = applyCardMetadata(&v, metadata, true); err != nil {
+		return out, err
+	}
+	if v.Card != nil && len(metadata) > 0 && !v.Card.SharedOnly {
+		if err = loadCardTimeline(ctx, tx, &v); err != nil {
+			return out, err
+		}
 	}
 	if adminOnly {
 		v.AdminCardRead = true
@@ -373,7 +410,7 @@ func (s *Store) TaskReports(ctx context.Context, w, actor, id string, f service.
  CASE WHEN target.id IS NOT NULL AND EXISTS(SELECT 1 `+sessionFrom+` WHERE s.id=r.target_session_id AND s.workspace_id=$1 AND `+sessionRead(ctx, actor)+`) THEN jsonb_build_object('session_id',r.target_session_id,'input_id',target.id,'input_status',target.status,'context_state',target.context_state,'turn_id',target.turn_id,'turn_status',target_turn.status) ELSE NULL END,
  r.created_at, `+turnSupplementJSON+`
  FROM manager_inputs i JOIN manager_sessions origin ON origin.id=i.session_id JOIN manager_tasks k ON k.id=origin.task_id
- LEFT JOIN manager_turns t ON t.input_id=i.id LEFT JOIN manager_task_reports r ON r.source_input_id=i.id
+ LEFT JOIN manager_turns t ON t.input_id=i.id LEFT JOIN manager_task_reports r ON r.source_input_id=i.id AND r.target_session_id=k.source_chat_session_id
  LEFT JOIN manager_inputs target ON target.id=r.target_input_id LEFT JOIN manager_turns target_turn ON target_turn.id=target.turn_id
  WHERE i.session_id=$3 AND i.workspace_id=$1
  AND EXISTS(SELECT 1 `+sessionFrom+` WHERE s.id=i.session_id AND s.workspace_id=i.workspace_id AND `+sessionRead(ctx, actor)+`)

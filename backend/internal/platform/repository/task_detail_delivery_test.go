@@ -158,6 +158,9 @@ VALUES($1,$2,$3,true,$4,1,'tenant','group',$5)`, target, w, agent, binding, dest
 	if err = store.MaterializeTriggerNotifications(ctx); err != nil {
 		t.Fatal(err)
 	}
+	for _, dest := range raw {
+		finishGroupReport(t, store, execution.InputID, dest.ConversationID, "public result")
+	}
 	claims, err := store.ClaimTriggerNotifications(ctx, 10)
 	if err != nil || len(claims) != 4 {
 		t.Fatalf("notification claims: %d %v", len(claims), err)
@@ -377,32 +380,14 @@ func verifyTriggerDetailSession(t *testing.T, store *managerrepo.Store, actor st
 func verifyTriggerDetailContexts(t *testing.T, store *managerrepo.Store) {
 	t.Helper()
 	jobs, err := store.ClaimNotificationContexts(t.Context(), 10)
-	if err != nil || len(jobs) != 2 {
-		t.Fatalf("notification context jobs: %d %v", len(jobs), err)
+	if err != nil || len(jobs) != 0 {
+		t.Fatalf("reporting chat must not receive a second silent result: %d %v", len(jobs), err)
 	}
-	for _, j := range jobs {
-		isCard := j.ChatID == "new-hub-group"
-		expected := manager.TaskDetailLinkPresentation
-		if isCard {
-			expected = manager.TaskDetailCardPresentation
-		}
-		if j.TriggerFormat != expected || !strings.Contains(j.TriggerText, "public result") || strings.Contains(j.TriggerText, "/tasks/") {
-			t.Fatalf("wrong redacted context: %+v", j)
-		}
-		err = store.CompleteNotificationContext(t.Context(), j.ID, manager.NotificationContextCompletion{
-			LeaseToken: j.LeaseToken, AnchorID: j.TriggerMessageID, AnchorTime: j.TriggerCreatedAtMS, ChatID: j.ChatID, ThreadID: j.ThreadID,
-			Snapshot: manager.ChannelHistorySnapshot{Status: "complete"},
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		var body string
-		var loops bool
-		if err = store.DB.QueryRow(`SELECT text,trigger_agent_loop FROM manager_inputs WHERE notification_id=$1 AND source_kind='task_result'`, j.ID).Scan(&body, &loops); err != nil {
-			t.Fatal(err)
-		}
-		if loops || strings.Contains(body, "/tasks/") || !strings.Contains(body, "public result") || !strings.HasPrefix(body, "[系统消息] 已发送任务结果，任务详情链接可查看。\n") {
-			t.Fatal("incorrect silent input:", body, loops)
-		}
+	var count int
+	channelTestRequire(t, store.DB.QueryRow(`SELECT count(*) FROM manager_trigger_notifications n JOIN manager_inputs i ON i.id=n.context_input_id
+ WHERE n.status='sent' AND n.context_status='admitted' AND i.source_kind='task_report' AND i.trigger_agent_loop
+ AND position('/tasks/' in i.text)=0 AND position('public result' in i.text)>0`).Scan(&count))
+	if count != 2 {
+		t.Fatal("missing report-only inputs", count)
 	}
 }

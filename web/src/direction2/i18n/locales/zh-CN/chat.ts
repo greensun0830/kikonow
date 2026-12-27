@@ -57,6 +57,7 @@ const chat = {
   // Session SSE stream
   'stream.error.refreshFailed': '状态刷新失败',
   'stream.reconnecting': '连接中断，正在重连',
+  'stream.polling': '实时连接异常，正在定期刷新历史。可重新加载以重试连接。',
   'stream.stopped': '订阅已停止',
   'stream.error.cannotRecover': '无法恢复连接',
   'stream.error.missingEventCursor': '可靠事件缺少续读游标',

@@ -19,7 +19,11 @@ func prepareBatch(ctx context.Context, tx *sql.Tx, w Work, input *Input, turn st
 // Steering verifies only the chosen batch. Confirmation-only input is kept
 // out of both ordinary batches and the unrelated history of prior inputs.
 func prepareInputBatch(ctx context.Context, tx *sql.Tx, w Work, input *Input, turn string, steer, restricted bool, afterSeq int64) (bool, error) {
-	rows, err := tx.QueryContext(ctx, `SELECT id,text,source_kind,attachments,card_control_supplement,
+	// Reserve the trigger first, then take the oldest eligible context.
+	// A legacy or returned backlog may exceed the chat queue budget. Keep
+	// any excess queued for a later authorized batch. Task limits are unchanged.
+	rows, err := tx.QueryContext(ctx, `SELECT id,body,source_kind,attachments,card_control_supplement,eligible FROM (
+ SELECT id,seq,COALESCE(web_group_prefix,'')||text AS body,source_kind,attachments,card_control_supplement,
  CASE WHEN NOT $6 THEN true WHEN $7 THEN manager_human_chat_input_allowed(id)
  ELSE (chat_admission_snapshot IS NOT NULL OR admission_epoch=(SELECT admission_epoch FROM manager_inputs root WHERE root.id=$5))
  AND manager_runtime_input_admission_allowed(id) END AS eligible
@@ -30,7 +34,9 @@ func prepareInputBatch(ctx context.Context, tx *sql.Tx, w Work, input *Input, tu
  AND admission_epoch=(SELECT admission_epoch FROM manager_inputs root WHERE root.id=$5)
  AND manager_runtime_input_actor_allowed(manager_inputs.id))) AND work_assignment_id IS NULL AND work_submission_id IS NULL
  AND (($4::uuid IS NOT NULL AND human_request_id=$4) OR ($4 IS NULL AND human_request_id IS NULL AND
- (($3::uuid IS NULL AND confirmation_request_id IS NULL) OR confirmation_request_id=$3))) ORDER BY seq`, w.SessionID, input.Seq, input.ConfirmationRequestID, input.HumanRequestID, input.ID, steer, restricted, afterSeq)
+ (($3::uuid IS NULL AND confirmation_request_id IS NULL) OR confirmation_request_id=$3)))
+ ORDER BY (id=$5) DESC,seq LIMIT CASE WHEN $9::boolean THEN 100 END
+ ) batch ORDER BY seq`, w.SessionID, input.Seq, input.ConfirmationRequestID, input.HumanRequestID, input.ID, steer, restricted, afterSeq, w.Mode == "chat")
 	if err != nil {
 		return false, err
 	}

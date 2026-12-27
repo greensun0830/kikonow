@@ -58,7 +58,8 @@ func flushHumanDMContext(ctx context.Context, tx *sql.Tx, workspace, session, co
  FROM manager_human_dm_context d JOIN platform_agents a ON a.id=(SELECT c.agent_id FROM manager_conversations c WHERE c.id=d.conversation_id)
  WHERE d.conversation_id=$1 AND d.input_id IS NULL AND d.admission_epoch=a.admission_epoch
  AND manager_channel_actor_allowed(d.principal_id,d.conversation_id,d.connection_generation)
- ORDER BY d.created_at,d.source_id FOR UPDATE OF d`, conversation)
+ ORDER BY d.created_at,d.source_id LIMIT (SELECT greatest(0,$3-count(*)) FROM manager_inputs WHERE session_id=$2 AND status='queued')
+ FOR UPDATE OF d`, conversation, session, service.ChatContextLimit)
 	if err != nil {
 		return err
 	}

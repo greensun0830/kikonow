@@ -19,7 +19,7 @@ import (
 )
 
 func TestTaskCardCrossEmployeeHandoff(t *testing.T) {
-	for _, source := range []string{"chat", "codex", "pi-to-local-codex", "pi-to-workspace-codex", "pi-to-workspace-claude-code", "pi-to-official-claude-code", "pi-to-official-codex", "api-codex-handoff-blocked", "pi-handoff-blocked", "local-codex-handoff-blocked", "channel", "background", "trigger", "trigger-control", "chat-control", "attachment-control", "awaiting-files", "migration-137"} {
+	for _, source := range []string{"chat", "codex", "pi-to-local-codex", "pi-to-workspace-codex", "pi-to-workspace-claude-code", "pi-to-official-claude-code", "pi-to-official-codex", "api-codex-handoff-blocked", "pi-handoff-blocked", "local-codex-handoff-blocked", "channel", "background", "trigger", "trigger-control", "chat-control", "third-chat", "attachment-control", "awaiting-files", "migration-137"} {
 		t.Run(source, func(t *testing.T) { testTaskCardCrossEmployeeHandoff(t, source) })
 	}
 }
@@ -48,6 +48,10 @@ func testTaskCardCrossEmployeeHandoff(t *testing.T, source string) {
 	db := store.DB
 	ctx := t.Context()
 	if upgrade {
+		// Current card creation records its audience. Keep the legacy
+		// comment function absent until the fixture reaches migration 140.
+		applyTestMigrations(t, ctx, db, "000175_plugin_authorizations.sql", "000176_task_card_followers.sql")
+		reviewExec(t, db, "DROP FUNCTION manager_web_task_card_can_comment(uuid,uuid)")
 		// Install the current tool admission helper in isolation; it refers
 		// only to tables already present in the old schema. 138–140 can still
 		// exercise upgrading the real pre-existing handoff record.
@@ -510,7 +514,7 @@ func testTaskCardCrossEmployeeHandoff(t *testing.T, source string) {
 		assertUnifiedControlStopped(t, store, card.ID, originSession, second)
 		return
 	}
-	if source == "chat-control" {
+	if source == "chat-control" || source == "third-chat" {
 		u, _, err := m.SubmitInput(ctx, workspace, owner, originChat, "chat-control", "补充核对昨天的报表")
 		check(err)
 		newTurn := manager.NewID()
@@ -519,6 +523,9 @@ func testTaskCardCrossEmployeeHandoff(t *testing.T, source string) {
 		reviewExec(t, db, `UPDATE manager_sessions SET active_turn_id=$2 WHERE id=$1`, originChat, newTurn)
 		uid := id
 		scope := manager.WorkScope{Identity: uid.DelegationIdentity, InputID: u.ID}
+		if source == "third-chat" {
+			scope = audienceChat(t, m, store, workspace, owner, c.ID)
+		}
 		out, err := store.WorkTool(ctx, scope, "get_card", manager.WorkArguments{TaskID: card.ID})
 		check(err)
 		var v struct {
@@ -530,6 +537,13 @@ func testTaskCardCrossEmployeeHandoff(t *testing.T, source string) {
 		}
 		out, err = store.WorkTool(ctx, scope, "supplement_card", manager.WorkArguments{TaskID: card.ID, Goal: "补充核对昨天的报表"})
 		check(err)
+		_, err = store.WorkTool(ctx, scope, "supplement_card", manager.WorkArguments{TaskID: card.ID, Goal: "补充核对昨天的报表"})
+		check(err)
+		var count int
+		check(db.QueryRow("SELECT count(*) FROM manager_inputs WHERE session_id=$1 AND card_control_supplement", second).Scan(&count))
+		if count != 1 {
+			t.Fatalf("routed %d supplements", count)
+		}
 		var session string
 		var allowed bool
 		check(db.QueryRow(`SELECT session_id,manager_input_admission_allowed(id) FROM manager_inputs WHERE id=$1`, out.(map[string]any)["input_id"]).Scan(&session, &allowed))
@@ -772,6 +786,7 @@ func testTaskCardCrossEmployeeHandoff(t *testing.T, source string) {
 	if trigger {
 		endNoticeExecution(t, db, last)
 		check(store.MaterializeTriggerNotifications(ctx))
+		finishGroupReport(t, store, last, noticeConversation, "public result")
 		var status, content string
 		check(db.QueryRow(`SELECT status,text FROM manager_trigger_notifications WHERE source_input_id=$1 AND conversation_id=$2`, last, noticeConversation).Scan(&status, &content))
 		if status != "sent" || !strings.Contains(content, "public result") {

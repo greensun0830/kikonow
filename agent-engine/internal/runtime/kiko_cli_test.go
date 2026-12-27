@@ -42,7 +42,7 @@ func TestKikoCLIChatCatalogStripsMigratedToolsAcrossHarnesses(t *testing.T) {
 		ChatExecution:              true,
 		FixedChatCatalog:           true,
 		ChatCatalogTaskCards:       true,
-		KikoCLIScopes:              []string{"schedule", "todo", "employee_self"},
+		KikoCLIScopes:              []string{"schedule", "employee_self"},
 		KikoCLIGrant:               "grant.sig",
 		DelegationToken:            "del-token",
 		ChatDelegationCatalogToken: "cat-token",

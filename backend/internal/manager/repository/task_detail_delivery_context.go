@@ -94,7 +94,7 @@ func (s *Store) admitTaskDetailContext(ctx context.Context, id, session string) 
 		return err
 	}
 	if n.allowed {
-		if n.queued >= 100 {
+		if n.queued >= service.ChatContextLimit {
 			return nil // Retry after there is room; do not delay the real provider receipt.
 		}
 		if err = s.insertTaskDetailContext(ctx, tx, session, n); err != nil {

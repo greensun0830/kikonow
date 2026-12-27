@@ -63,7 +63,7 @@ func (s *Store) TriggerNotificationViews(ctx context.Context, w, actor, agent, t
 		if e := tx.QueryRowContext(ctx, `SELECT id FROM manager_triggers WHERE workspace_id=$1 AND agent_id=$2 AND id=$3`, w, agent, trigger).Scan(&id); e != nil {
 			return visibleError(e)
 		}
-		rows, e := tx.QueryContext(ctx, `SELECT id,reminder_event_id,task_id,source_input_id,source_turn_id,conversation_id,status,context_status,context_error,error_code,created_at FROM manager_trigger_notifications WHERE trigger_id=$1 ORDER BY created_at DESC,id DESC LIMIT $2`, trigger, limit+1)
+		rows, e := tx.QueryContext(ctx, `SELECT id,reminder_event_id,task_id,source_input_id,source_turn_id,conversation_id,CASE status WHEN 'reporting' THEN 'pending' ELSE status END,context_status,context_error,error_code,created_at FROM manager_trigger_notifications WHERE trigger_id=$1 ORDER BY created_at DESC,id DESC LIMIT $2`, trigger, limit+1)
 		if e != nil {
 			return e
 		}

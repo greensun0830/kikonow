@@ -115,9 +115,8 @@ func (s *Store) claimNotificationContext(ctx context.Context, id string) (*servi
 	if err != nil {
 		return nil, err
 	}
-	if j.Limit > 99 {
-		j.Limit = 99
-	}
+	// The notice itself is passive, with another slot reserved for a trigger.
+	j.Limit = min(j.Limit, service.ChatContextLimit-1)
 	j.LeaseToken = service.NewID()
 	j.Strategy = "since_last_trigger"
 	j.Allowed = true
@@ -164,9 +163,9 @@ func (s *Store) notificationContextJob(ctx context.Context, tx *sql.Tx, id, toke
 	if err != nil {
 		return j, err
 	}
-	if currentLimit > 99 {
-		currentLimit = 99
-	}
+	// Previously issued jobs may still return up to 99 items. Recheck
+	// the actual remaining space under the session lock on completion.
+	currentLimit = min(currentLimit, service.ChatContextLimit)
 	if j.Limit > currentLimit {
 		return j, service.Fail("conflict", 409, "通知历史配置已变化")
 	}
@@ -218,8 +217,13 @@ func (s *Store) CompleteNotificationContext(ctx context.Context, id string, v se
 	if err = t.refresh(); err != nil {
 		return err
 	}
-	if t.state.Session.Execution.QueuedInputCount+len(v.Snapshot.Items)+1 > 100 {
+	room := service.ChatContextLimit - t.state.Session.Execution.QueuedInputCount - 1
+	if room < 0 {
 		return service.Fail("conflict", 409, "上下文队列已满")
+	}
+	if len(v.Snapshot.Items) > room {
+		v.Snapshot.Items = v.Snapshot.Items[len(v.Snapshot.Items)-room:]
+		v.Snapshot.Status, v.Snapshot.Truncated, v.Snapshot.Digest = "partial", true, ""
 	}
 	for i := range v.Snapshot.Items {
 		v.Snapshot.Items[i].Text = redactTaskDetailBearer(v.Snapshot.Items[i].Text)

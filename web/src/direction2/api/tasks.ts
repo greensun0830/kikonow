@@ -14,7 +14,16 @@ export interface PublishedArtifact {
   artifact_id: string; version: string; session_id: string; name: string; size_bytes: number; media_type: string; edition?: number;
 }
 export interface CardFocus { task_id?: string; artifact_id?: string }
+export type CardBusinessState = 'planned' | 'working' | 'confirmation' | 'review' | 'completed' | 'blocked' | 'stopping' | 'canceled';
+export interface CardFollower { kind: 'user' | 'principal' | 'web_group' | 'channel_group'; id: string; name?: string }
 export interface TaskCardState {
+  business_state?: CardBusinessState;
+  creator?: string;
+  confirmer?: string;
+  followers?: CardFollower[];
+  can_manage?: boolean;
+  shared_only?: boolean;
+  timeline?: { kind: 'progress' | 'comment' | 'handoff' | 'confirmation' | 'answered' | 'file' | 'submitted' | 'delivered'; at?: string; edition?: number; text?: string }[];
   waiting_confirmation?: boolean;
   supporting_facts?: { summary: string; occurred_at: string }[];
   supporting_materials?: { file: { kind: 'card_material'; id: string }; name: string; size_bytes: number }[];
@@ -45,7 +54,7 @@ export interface TaskProgress {
 export interface TaskDetail extends TaskRecord { images?: {id:string;name:string}[]; videos?: {id:string;name:string}[]; video_generations?: {generation_id:string;status:string;seconds:number}[]; progress?: TaskProgress; artifacts?: TaskArtifact[]; initial_input: TaskInput | null; latest_result: { turn_id: string; text: string; truncated: boolean } | null }
 export interface TaskSupplementReceipt { input_id: string; input_seq: string; context_state: "pending" | "committed" | "unknown" | "absent" | null }
 export interface TaskReport { supplement_receipts?: TaskSupplementReceipt[]; supplement_receipts_truncated?: boolean; report_id: string | null; source_input_id: string; source_input_seq: string; source_turn_id: string | null; outcome: string; status: string; reason: string | null; created_at: string | null; target: { session_id: string; input_id: string; input_status: string; context_state: string | null; turn_id: string | null; turn_status: string | null } | null }
-export type TaskFilters = Partial<Record<'q' | 'cards_only' | 'work_item_id' | 'agent_id' | 'conversation_id' | 'task_space_id' | 'execution_state' | 'latest_turn_status' | 'lifecycle', string>>;
+export type TaskFilters = Partial<Record<'q' | 'cards_only' | 'relation' | 'business_state' | 'work_item_id' | 'agent_id' | 'conversation_id' | 'task_space_id' | 'execution_state' | 'latest_turn_status' | 'lifecycle', string>>;
 const base = (w: string) => `/workspaces/${encodeURIComponent(w)}`;
 const task = (w: string, id: string) => `${base(w)}/tasks/${encodeURIComponent(id)}`;
 const session = (w: string, id: string) => `${base(w)}/sessions/${encodeURIComponent(id)}`;
@@ -53,6 +62,10 @@ const options = (signal?: AbortSignal) => signal ? { signal } : {};
 const query = (values: Record<string, string>) => new URLSearchParams(Object.entries(values).filter(([, v]) => v)).toString();
 export interface WebCardComment { id: string; author: string; text: string; status: string; created_at: string }
 export const taskApi = {
+  followerCandidates: (w: string, id: string, q: string, signal: AbortSignal) =>
+    platformRequest<{ items: CardFollower[] }>(task(w, id) + '/followers?' + query({ q }), options(signal)),
+  changeFollower: (w: string, taskId: string, version: string, { kind, id }: CardFollower, remove: boolean) =>
+    platformRequest(task(w, taskId) + '/followers', post({ kind, id, version, remove })),
   comments: (w: string, id: string, signal?: AbortSignal) => platformRequest<{items: WebCardComment[]; can_comment: boolean; can_stop: boolean; restart_edition?: number; stop_pending?: boolean}>(task(w,id)+'/comments', options(signal)),
   comment: (w: string, id: string, key: string, text: string, restartEdition?: number) => platformRequest<{id: string; waiting_confirmation: boolean}>(task(w,id)+'/comments', {...post({text, ...(restartEdition ? {restart_edition: restartEdition} : {})}), headers: {'Idempotency-Key': key}}),
   decide: (w: string, id: string, edition: number, state: 'delivered'|'stopped') => platformRequest(task(w,id)+'/decision',post({edition,state})),

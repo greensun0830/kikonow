@@ -10,10 +10,13 @@ import (
 	manager "github.com/unrealm-ai/kikonow/backend/internal/manager/service"
 )
 
-// InvokeCLI executes one of the CLI-migrated delegation operations (schedule,
-// todo, or trigger_result) using the exact same validation, projection, and
-// recovery hints as the MCP adapter.
+// InvokeCLI routes the schedule commands through the authenticated chat scope.
 func InvokeCLI(ctx context.Context, d *manager.Delegation, id manager.DelegationIdentity, op string, cancelSchedule, taskCards bool, rawArgs []byte) (any, int) {
+	switch op {
+	case "list_scheduled_tasks", "create_scheduled_task", "update_scheduled_task":
+	default:
+		return map[string]any{"error": map[string]string{"code": "invalid_argument", "message": "不支持的计划操作"}}, http.StatusBadRequest
+	}
 	if d == nil || d.Store == nil {
 		return map[string]any{"error": map[string]string{"code": "dependency_unavailable", "message": "委派服务暂时不可用"}}, http.StatusServiceUnavailable
 	}
@@ -21,18 +24,7 @@ func InvokeCLI(ctx context.Context, d *manager.Delegation, id manager.Delegation
 	if len(bytes.TrimSpace(rawArgs)) > 0 {
 		dec := json.NewDecoder(bytes.NewReader(rawArgs))
 		dec.DisallowUnknownFields()
-		// Listing is scoped to the current chat. Do not silently ignore a
-		// task selector or any other argument from a mutation command.
-		if op == "list_todos" {
-			var page struct {
-				Cursor string `json:"cursor"`
-				Limit  int    `json:"limit"`
-			}
-			if err := dec.Decode(&page); err != nil {
-				return map[string]any{"error": map[string]string{"code": "invalid_argument", "message": "请求参数无效"}}, http.StatusBadRequest
-			}
-			args.Cursor, args.Limit = page.Cursor, page.Limit
-		} else if err := dec.Decode(&args); err != nil {
+		if err := dec.Decode(&args); err != nil {
 			return map[string]any{"error": map[string]string{"code": "invalid_argument", "message": "请求参数无效"}}, http.StatusBadRequest
 		}
 	}

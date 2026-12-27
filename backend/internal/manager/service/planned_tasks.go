@@ -5,6 +5,8 @@ import "context"
 // PlannedTask retains a stable Task and inert Session, but no execution Input,
 // native runtime, model snapshot or sandbox exists until explicit start.
 type PlannedTask struct {
+	Title            string                `json:"title,omitempty"`
+	BusinessState    string                `json:"business_state,omitempty"`
 	Attachments      []Attachment          `json:"attachments,omitempty"`
 	Lifecycle        string                `json:"lifecycle"`
 	Application      string                `json:"application"`
@@ -33,6 +35,23 @@ type PlannedTaskRequest struct {
 type PlannedTaskStore interface {
 	PlannedTaskCommand(context.Context, DelegationScope, PlannedTaskRequest) (PlannedTask, error)
 	PlannedTaskRead(context.Context, DelegationScope, string) (PlannedTask, error)
+}
+
+func (d *Delegation) startPlannedCard(ctx context.Context, scope DelegationScope, a DelegationArgs) (any, error) {
+	if !ValidID(a.TaskID) || a.ExpectedVersion < 1 || a.Instruction != "" || a.SourceFilesUnused || len(a.AttachmentIDs)+len(a.AttachmentPaths) > 0 {
+		return nil, Fail("invalid_argument", 400, "启动待办只传 task_id 和最新 expected_version，修改要求或附件请先补充任务卡")
+	}
+	v, err := d.delegatedTaskTarget(ctx, scope, a)
+	if err != nil {
+		return nil, err
+	}
+	a.SessionID = v.ID
+	out, err := d.planned(ctx, scope, "start_todo", a)
+	if err != nil {
+		return nil, err
+	}
+	plan := out.(PlannedTask)
+	return map[string]any{"accepted": true, "task_id": plan.TaskID, "sub_session_id": plan.SessionID, "already_started": plan.Duplicate}, nil
 }
 
 func (d *Delegation) planned(ctx context.Context, scope DelegationScope, name string, args DelegationArgs) (any, error) {

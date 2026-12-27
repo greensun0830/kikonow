@@ -7,17 +7,22 @@ import (
 )
 
 func (t *modelTx) AuthorizeAdmittedChatRuntime(ctx context.Context, input, actor, employee string) error {
+	return t.authorizeChatRuntime(ctx, input, actor, employee, true)
+}
+
+func (t *modelTx) authorizeChatRuntime(ctx context.Context, input, actor, employee string, model bool) error {
 	var ok bool
 	err := t.tx.QueryRowContext(ctx, `SELECT EXISTS(
  SELECT FROM manager_inputs i JOIN manager_sessions s ON s.id=i.session_id
  JOIN manager_turns turn ON turn.id=s.active_turn_id
- WHERE i.id=$1 AND i.workspace_id=$2 AND COALESCE(i.submitted_by,i.channel_principal_id)::text=$3
- AND ($4='' OR s.agent_id::text=$4)
- AND manager_admitted_chat_input_live(manager_admitted_chat_source(i.id))
+ WHERE i.id=$1 AND i.workspace_id=$2 AND ($4='' OR s.agent_id::text=$4)
+ AND ((COALESCE(i.submitted_by,i.channel_principal_id)::text=$3
+       AND manager_admitted_chat_input_live(manager_admitted_chat_source(i.id)))
+   OR ($5 AND $3='' AND i.notification_id IS NOT NULL AND i.source_kind='task_report' AND s.mode='chat'))
  AND manager_runtime_input_actor_allowed(i.id)
  AND i.status='started' AND s.stop_revision=s.applied_stop_revision AND turn.input_id=i.id
  AND turn.status='running' AND turn.assignment_id=s.assignment_id AND turn.generation=s.generation)`,
-		input, t.workspace, actor, employee).Scan(&ok)
+		input, t.workspace, actor, employee, model).Scan(&ok)
 	if err != nil {
 		return err
 	}
@@ -27,13 +32,13 @@ func (t *modelTx) AuthorizeAdmittedChatRuntime(ctx context.Context, input, actor
 	return nil
 }
 func (t *pluginTx) AuthorizeAdmittedChatRuntime(ctx context.Context, input, actor, employee string) error {
-	return t.model.AuthorizeAdmittedChatRuntime(ctx, input, actor, employee)
+	return t.model.authorizeChatRuntime(ctx, input, actor, employee, false)
 }
 func (t *skillTx) AuthorizeAdmittedChatRuntime(ctx context.Context, input, actor, employee string) error {
-	return t.model.AuthorizeAdmittedChatRuntime(ctx, input, actor, employee)
+	return t.model.authorizeChatRuntime(ctx, input, actor, employee, false)
 }
 func (t *packageTx) AuthorizeAdmittedChatRuntime(ctx context.Context, input, actor, employee string) error {
-	return t.model.AuthorizeAdmittedChatRuntime(ctx, input, actor, employee)
+	return t.model.authorizeChatRuntime(ctx, input, actor, employee, false)
 }
 
 func (t *modelTx) AuthorizeAdmittedTaskRuntime(ctx context.Context, input, actor, employee string) error {

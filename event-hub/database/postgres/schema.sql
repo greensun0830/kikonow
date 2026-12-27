@@ -179,6 +179,70 @@ END;
 $$;
 
 
+SET default_tablespace = '';
+
+SET default_table_access_method = heap;
+
+--
+-- Name: manager_conversations; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.manager_conversations (
+    id uuid NOT NULL,
+    workspace_id uuid NOT NULL,
+    agent_id uuid NOT NULL,
+    created_by uuid,
+    title text,
+    lifecycle text DEFAULT 'active'::text NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    archived_at timestamp with time zone,
+    web_user_id uuid,
+    channel_created_by uuid,
+    channel_binding_id uuid,
+    external_chat_id text,
+    channel_identity_epoch bigint DEFAULT 1 NOT NULL,
+    channel_tenant_id text DEFAULT ''::text NOT NULL,
+    channel_chat_type text,
+    channel_thread_id text DEFAULT ''::text NOT NULL,
+    web_group_id uuid,
+    web_group_epoch bigint,
+    web_group_agent_epoch bigint,
+    web_group_boundary bigint DEFAULT 0 NOT NULL,
+    system_owned boolean DEFAULT false NOT NULL,
+    last_message_at timestamp with time zone,
+    workspace_mcp boolean DEFAULT false NOT NULL,
+    mcp_actor_id uuid GENERATED ALWAYS AS (
+CASE
+    WHEN workspace_mcp THEN web_user_id
+    ELSE NULL::uuid
+END) STORED,
+    CONSTRAINT manager_channel_thread_check CHECK (((channel_binding_id IS NOT NULL) OR (channel_thread_id = ''::text))),
+    CONSTRAINT manager_conversation_channel CHECK ((((channel_created_by IS NULL) OR (channel_binding_id IS NOT NULL)) AND ((channel_binding_id IS NULL) OR (((channel_created_by IS NOT NULL) OR system_owned) AND (web_user_id IS NULL) AND (external_chat_id IS NOT NULL) AND (channel_chat_type IS NOT NULL))))),
+    CONSTRAINT manager_conversation_creator CHECK ((((((created_by IS NOT NULL))::integer + ((channel_created_by IS NOT NULL))::integer) + (system_owned)::integer) = 1)),
+    CONSTRAINT manager_conversation_system_group CHECK (((NOT system_owned) OR ((web_group_id IS NOT NULL) OR ((channel_binding_id IS NOT NULL) AND (channel_chat_type = 'group'::text))))),
+    CONSTRAINT manager_conversations_channel_chat_type_check CHECK ((channel_chat_type = ANY (ARRAY['direct'::text, 'group'::text]))),
+    CONSTRAINT manager_conversations_check CHECK (((lifecycle = 'archived'::text) = (archived_at IS NOT NULL))),
+    CONSTRAINT manager_conversations_lifecycle_check CHECK ((lifecycle = ANY (ARRAY['active'::text, 'archived'::text]))),
+    CONSTRAINT manager_conversations_title_check CHECK (((length(title) >= 1) AND (length(title) <= 200))),
+    CONSTRAINT manager_mcp_creator CHECK (((NOT workspace_mcp) OR ((web_user_id IS NOT NULL) AND (created_by = web_user_id) AND (web_group_id IS NULL) AND (channel_binding_id IS NULL)))),
+    CONSTRAINT manager_web_direct_owner CHECK (((web_user_id IS NULL) OR (web_user_id = created_by))),
+    CONSTRAINT manager_web_group_origin CHECK (((web_group_id IS NULL) OR ((channel_binding_id IS NULL) AND (web_user_id IS NULL) AND (web_group_epoch > 0) AND (web_group_agent_epoch > 0))))
+);
+
+
+--
+-- Name: manager_card_group_follows(uuid, public.manager_conversations); Type: FUNCTION; Schema: public; Owner: -
+--
+
+CREATE FUNCTION public.manager_card_group_follows(card uuid, c public.manager_conversations) RETURNS boolean
+    LANGUAGE sql STABLE
+    AS $$
+ SELECT EXISTS(SELECT FROM manager_task_card_followers f WHERE f.task_id=card AND f.workspace_id=c.workspace_id
+ AND ((f.kind='web_group' AND f.subject_id=c.web_group_id AND f.group_epoch=c.web_group_epoch)
+ OR (f.kind='channel_group' AND c.channel_chat_type='group' AND f.subject_id=c.id)))
+$$;
+
+
 --
 -- Name: manager_channel_actor_allowed(uuid, uuid, bigint); Type: FUNCTION; Schema: public; Owner: -
 --
@@ -352,10 +416,6 @@ CREATE FUNCTION public.manager_human_chat_input_allowed(input_id uuid) RETURNS b
  AND manager_human_inbox_confirmation_allowed(n.id,i.channel_principal_id,i.id));
 $_$;
 
-
-SET default_tablespace = '';
-
-SET default_table_access_method = heap;
 
 --
 -- Name: manager_human_requests; Type: TABLE; Schema: public; Owner: -
@@ -621,53 +681,32 @@ $_$;
 CREATE FUNCTION public.manager_input_actor_allowed(input_id uuid) RETURNS boolean
     LANGUAGE sql STABLE
     AS $_$
- SELECT CASE
- WHEN i.process_completion_id IS NOT NULL THEN EXISTS(
-  SELECT FROM manager_process_completions p JOIN manager_turns t ON t.id=p.origin_turn_id
-  JOIN manager_inputs src ON src.id=t.input_id
-  JOIN manager_sessions s ON s.id=p.session_id JOIN platform_agents a ON a.id=s.agent_id
-  WHERE p.process_id=i.process_completion_id AND p.session_id=i.session_id AND p.workspace_id=i.workspace_id
-  AND src.seq<i.seq AND src.seq>s.stop_input_seq AND src.admission_epoch=i.admission_epoch
-  AND s.lifecycle='active' AND s.card_released_at IS NULL AND s.stop_revision=s.applied_stop_revision
-  AND manager_execution_epoch_matches(src.id,a.admission_epoch)
-  AND src.submitted_by IS NOT DISTINCT FROM i.submitted_by AND src.channel_principal_id IS NOT DISTINCT FROM i.channel_principal_id
-  AND src.channel_generation IS NOT DISTINCT FROM i.channel_generation AND src.trigger_event_id IS NOT DISTINCT FROM i.trigger_event_id
-  AND src.web_group_member_epoch IS NOT DISTINCT FROM i.web_group_member_epoch
-  AND src.delegated_from_input_id IS NOT DISTINCT FROM i.delegated_from_input_id
-  AND src.card_handoff_id IS NOT DISTINCT FROM i.card_handoff_id
-  AND NOT EXISTS(SELECT FROM manager_human_requests h WHERE h.id=src.human_request_id AND h.state='revised')
-  AND manager_runtime_input_actor_allowed(src.id)
-  AND (i.focus_task_id IS NULL OR EXISTS(
-   SELECT FROM manager_task_card_inputs b JOIN manager_tasks k ON k.id=b.task_id
-   JOIN manager_task_card_editions e ON (e.task_id,e.edition)=(k.id,k.card_edition)
-   WHERE b.input_id=i.id AND b.task_id=i.focus_task_id AND b.edition=k.card_edition
-   AND (i.status<>'queued' OR e.state IN ('working','awaiting_files','review'))
-   AND ((s.mode='task' AND s.task_id=k.id) OR (s.mode='chat' AND k.source_chat_session_id=s.id AND NOT EXISTS(
-    SELECT FROM manager_sessions ex WHERE ex.task_id=k.id AND ex.card_released_at IS NULL)))))
- )
- WHEN EXISTS(SELECT FROM manager_task_card_comments cc WHERE cc.queued_input_id=i.id) THEN EXISTS(
-  SELECT FROM manager_task_card_comments cc
-  JOIN manager_sessions s ON s.id=i.session_id JOIN manager_tasks k ON k.id=cc.task_id
-  JOIN manager_task_card_inputs f ON f.input_id=i.id AND f.task_id=k.id AND f.edition=k.card_edition
-  JOIN manager_task_card_editions ed ON ed.task_id=k.id AND ed.edition=f.edition
-  JOIN platform_agents a ON a.id=s.agent_id AND a.enabled AND i.admission_epoch=a.admission_epoch
-  JOIN manager_inputs authority ON authority.id=CASE WHEN s.mode='chat' THEN k.source_chat_input_id ELSE s.initial_input_id END
-  WHERE cc.queued_input_id=i.id AND i.workspace_id=k.workspace_id AND s.workspace_id=k.workspace_id AND s.lifecycle='active'
-   AND i.card_control_supplement AND i.focus_task_id=k.id
-   AND (i.status<>'queued' OR ed.state IN ('working','awaiting_files','review'))
-   AND manager_web_task_card_can_comment(k.id,cc.actor_id)
-   AND ((s.mode='chat' AND k.source_chat_session_id=s.id AND authority.session_id=s.id AND NOT EXISTS(
-      SELECT FROM manager_sessions dst WHERE dst.task_id=k.id AND dst.card_released_at IS NULL))
-    OR (s.mode='task' AND s.task_id=k.id AND s.card_released_at IS NULL AND authority.session_id=s.id))
-   AND (i.status<>'queued' OR NOT EXISTS(SELECT FROM manager_task_card_handoffs h WHERE h.task_id=k.id AND h.state IN ('preparing','safe')))
-   AND (i.status<>'queued' OR NOT EXISTS(SELECT FROM manager_human_requests r WHERE r.card_task_id=k.id AND r.card_gate_released_at IS NULL
-      AND (r.state IN ('preparing','pending','blocked','revised') OR (r.state='approved' AND EXISTS(
-        SELECT FROM manager_inputs p WHERE p.id=r.resume_input_id AND p.status IN ('queued','started'))))))
-   AND manager_input_actor_before_web_card_comment(authority.id)
- )
- ELSE manager_input_actor_before_web_card_comment(i.id)
- END
- FROM manager_inputs i WHERE i.id=$1;
+ SELECT CASE WHEN i.notification_id IS NOT NULL AND i.source_kind='task_report' THEN EXISTS(
+  SELECT FROM manager_trigger_notifications n
+  JOIN manager_task_reports r ON r.id=i.report_id AND r.source_input_id=n.source_input_id
+  JOIN manager_sessions s ON s.id=i.session_id AND s.mode='chat' AND s.conversation_id=n.conversation_id
+  JOIN manager_conversations c ON c.id=s.conversation_id AND c.workspace_id=i.workspace_id AND c.agent_id=s.agent_id
+  JOIN platform_agents a ON a.id=c.agent_id AND a.enabled AND a.admission_epoch=i.admission_epoch
+  JOIN manager_triggers t ON t.id=n.trigger_id AND t.workspace_id=c.workspace_id AND t.agent_id=c.agent_id
+  JOIN manager_tasks k ON k.id=n.task_id AND k.workspace_id=c.workspace_id AND k.trigger_id=t.id
+  LEFT JOIN platform_channel_bindings b ON b.id=c.channel_binding_id
+  WHERE n.id=i.notification_id AND n.context_input_id=i.id AND n.status='reporting'
+   AND r.target_session_id=s.id AND r.target_input_id=i.id AND r.status='admitted'
+   AND r.workspace_id=i.workspace_id AND s.lifecycle='active' AND c.lifecycle='active'
+   AND t.enabled AND n.trigger_version BETWEEN t.min_execution_version AND t.version
+   AND ((k.card_creator_user_id IS NULL AND k.card_creator_principal_id IS NULL) OR manager_card_group_follows(k.id,c))
+   AND ((c.web_group_id IS NOT NULL AND c.web_group_id::text=n.target->>'web_group_id'
+     AND EXISTS(SELECT FROM platform_web_groups g JOIN platform_web_group_agents ga ON ga.group_id=g.id
+      WHERE g.id=c.web_group_id AND g.status='active' AND ga.status='active' AND ga.agent_id=c.agent_id
+      AND g.admission_epoch=c.web_group_epoch AND ga.admission_epoch=c.web_group_agent_epoch
+      AND g.admission_epoch::text=n.target->>'group_epoch' AND ga.admission_epoch::text=n.target->>'agent_epoch'))
+    OR (c.channel_chat_type='group' AND b.enabled AND b.agent_id=a.id AND b.identity_epoch=c.channel_identity_epoch
+     AND b.external_tenant_id=c.channel_tenant_id AND b.external_tenant_id=n.target->>'tenant_id'
+     AND b.id::text=n.target->>'binding_id' AND b.identity_epoch::text=n.target->>'identity_epoch'
+     AND c.external_chat_id=n.target->>'chat_id' AND c.channel_thread_id=''
+     AND (b.provider='feishu' OR b.identity_verified_generation=b.connection_generation)
+     AND manager_channel_group_allowed(b.id,b.identity_epoch,c.channel_tenant_id,c.external_chat_id,'')))
+ ) ELSE manager_input_actor_before_trigger_reports(i.id) END FROM manager_inputs i WHERE i.id=$1
 $_$;
 
 
@@ -911,6 +950,63 @@ CREATE FUNCTION public.manager_input_actor_before_task_spaces(input_id uuid) RET
     LANGUAGE sql STABLE
     AS $_$
  SELECT COALESCE(manager_ordinary_task_from_admitted_chat($1),manager_input_actor_before_task_admission($1));
+$_$;
+
+
+--
+-- Name: manager_input_actor_before_trigger_reports(uuid); Type: FUNCTION; Schema: public; Owner: -
+--
+
+CREATE FUNCTION public.manager_input_actor_before_trigger_reports(input_id uuid) RETURNS boolean
+    LANGUAGE sql STABLE
+    AS $_$
+ SELECT CASE
+ WHEN i.process_completion_id IS NOT NULL THEN EXISTS(
+  SELECT FROM manager_process_completions p JOIN manager_turns t ON t.id=p.origin_turn_id
+  JOIN manager_inputs src ON src.id=t.input_id
+  JOIN manager_sessions s ON s.id=p.session_id JOIN platform_agents a ON a.id=s.agent_id
+  WHERE p.process_id=i.process_completion_id AND p.session_id=i.session_id AND p.workspace_id=i.workspace_id
+  AND src.seq<i.seq AND src.seq>s.stop_input_seq AND src.admission_epoch=i.admission_epoch
+  AND s.lifecycle='active' AND s.card_released_at IS NULL AND s.stop_revision=s.applied_stop_revision
+  AND manager_execution_epoch_matches(src.id,a.admission_epoch)
+  AND src.submitted_by IS NOT DISTINCT FROM i.submitted_by AND src.channel_principal_id IS NOT DISTINCT FROM i.channel_principal_id
+  AND src.channel_generation IS NOT DISTINCT FROM i.channel_generation AND src.trigger_event_id IS NOT DISTINCT FROM i.trigger_event_id
+  AND src.web_group_member_epoch IS NOT DISTINCT FROM i.web_group_member_epoch
+  AND src.delegated_from_input_id IS NOT DISTINCT FROM i.delegated_from_input_id
+  AND src.card_handoff_id IS NOT DISTINCT FROM i.card_handoff_id
+  AND NOT EXISTS(SELECT FROM manager_human_requests h WHERE h.id=src.human_request_id AND h.state='revised')
+  AND manager_runtime_input_actor_allowed(src.id)
+  AND (i.focus_task_id IS NULL OR EXISTS(
+   SELECT FROM manager_task_card_inputs b JOIN manager_tasks k ON k.id=b.task_id
+   JOIN manager_task_card_editions e ON (e.task_id,e.edition)=(k.id,k.card_edition)
+   WHERE b.input_id=i.id AND b.task_id=i.focus_task_id AND b.edition=k.card_edition
+   AND (i.status<>'queued' OR e.state IN ('working','awaiting_files','review'))
+   AND ((s.mode='task' AND s.task_id=k.id) OR (s.mode='chat' AND k.source_chat_session_id=s.id AND NOT EXISTS(
+    SELECT FROM manager_sessions ex WHERE ex.task_id=k.id AND ex.card_released_at IS NULL)))))
+ )
+ WHEN EXISTS(SELECT FROM manager_task_card_comments cc WHERE cc.queued_input_id=i.id) THEN EXISTS(
+  SELECT FROM manager_task_card_comments cc
+  JOIN manager_sessions s ON s.id=i.session_id JOIN manager_tasks k ON k.id=cc.task_id
+  JOIN manager_task_card_inputs f ON f.input_id=i.id AND f.task_id=k.id AND f.edition=k.card_edition
+  JOIN manager_task_card_editions ed ON ed.task_id=k.id AND ed.edition=f.edition
+  JOIN platform_agents a ON a.id=s.agent_id AND a.enabled AND i.admission_epoch=a.admission_epoch
+  JOIN manager_inputs authority ON authority.id=CASE WHEN s.mode='chat' THEN k.source_chat_input_id ELSE s.initial_input_id END
+  WHERE cc.queued_input_id=i.id AND i.workspace_id=k.workspace_id AND s.workspace_id=k.workspace_id AND s.lifecycle='active'
+   AND i.card_control_supplement AND i.focus_task_id=k.id
+   AND (i.status<>'queued' OR ed.state IN ('working','awaiting_files','review'))
+   AND manager_web_task_card_can_comment(k.id,cc.actor_id)
+   AND ((s.mode='chat' AND k.source_chat_session_id=s.id AND authority.session_id=s.id AND NOT EXISTS(
+      SELECT FROM manager_sessions dst WHERE dst.task_id=k.id AND dst.card_released_at IS NULL))
+    OR (s.mode='task' AND s.task_id=k.id AND s.card_released_at IS NULL AND authority.session_id=s.id))
+   AND (i.status<>'queued' OR NOT EXISTS(SELECT FROM manager_task_card_handoffs h WHERE h.task_id=k.id AND h.state IN ('preparing','safe')))
+   AND (i.status<>'queued' OR NOT EXISTS(SELECT FROM manager_human_requests r WHERE r.card_task_id=k.id AND r.card_gate_released_at IS NULL
+      AND (r.state IN ('preparing','pending','blocked','revised') OR (r.state='approved' AND EXISTS(
+        SELECT FROM manager_inputs p WHERE p.id=r.resume_input_id AND p.status IN ('queued','started'))))))
+   AND manager_input_actor_before_web_card_comment(authority.id)
+ )
+ ELSE manager_input_actor_before_web_card_comment(i.id)
+ END
+ FROM manager_inputs i WHERE i.id=$1;
 $_$;
 
 
@@ -1616,22 +1712,10 @@ $$;
 
 
 --
--- Name: manager_trigger_handoff_version_live(uuid, uuid, uuid, bigint); Type: FUNCTION; Schema: public; Owner: -
+-- Name: manager_trigger_event_input_allowed(uuid); Type: FUNCTION; Schema: public; Owner: -
 --
 
-CREATE FUNCTION public.manager_trigger_handoff_version_live(trigger_id uuid, workspace_id uuid, agent_id uuid, binding_version bigint) RETURNS boolean
-    LANGUAGE sql STABLE
-    AS $_$
- SELECT EXISTS(SELECT FROM manager_triggers tr WHERE tr.id=$1 AND tr.workspace_id=$2 AND tr.agent_id=$3
-  AND tr.enabled AND $4 BETWEEN tr.min_execution_version AND tr.version);
-$_$;
-
-
---
--- Name: manager_trigger_input_allowed(uuid); Type: FUNCTION; Schema: public; Owner: -
---
-
-CREATE FUNCTION public.manager_trigger_input_allowed(input_id uuid) RETURNS boolean
+CREATE FUNCTION public.manager_trigger_event_input_allowed(input_id uuid) RETURNS boolean
     LANGUAGE sql STABLE
     AS $_$
  SELECT EXISTS(SELECT FROM manager_inputs i JOIN manager_trigger_events e ON e.id=i.trigger_event_id
@@ -1651,6 +1735,40 @@ $_$;
 
 
 --
+-- Name: manager_trigger_handoff_version_live(uuid, uuid, uuid, bigint); Type: FUNCTION; Schema: public; Owner: -
+--
+
+CREATE FUNCTION public.manager_trigger_handoff_version_live(trigger_id uuid, workspace_id uuid, agent_id uuid, binding_version bigint) RETURNS boolean
+    LANGUAGE sql STABLE
+    AS $_$
+ SELECT EXISTS(SELECT FROM manager_triggers tr WHERE tr.id=$1 AND tr.workspace_id=$2 AND tr.agent_id=$3
+  AND tr.enabled AND $4 BETWEEN tr.min_execution_version AND tr.version);
+$_$;
+
+
+--
+-- Name: manager_trigger_input_allowed(uuid); Type: FUNCTION; Schema: public; Owner: -
+--
+
+CREATE FUNCTION public.manager_trigger_input_allowed(input_id uuid) RETURNS boolean
+    LANGUAGE sql STABLE
+    AS $_$
+ SELECT manager_trigger_event_input_allowed($1) OR EXISTS(
+  SELECT FROM manager_inputs i JOIN manager_sessions s ON s.id=i.session_id
+  JOIN manager_tasks k ON k.id=s.task_id AND k.workspace_id=i.workspace_id
+  JOIN manager_inputs original ON original.id=s.initial_input_id AND original.session_id=s.id
+  JOIN manager_task_card_inputs b ON b.input_id=i.id AND b.task_id=k.id AND b.edition=k.card_edition
+  JOIN manager_task_card_editions ed ON ed.task_id=k.id AND ed.edition=b.edition
+  JOIN platform_members m ON m.workspace_id=k.workspace_id AND m.user_id=k.card_creator_user_id
+  WHERE i.id=$1 AND i.card_control_supplement AND i.focus_task_id=k.id AND i.source_kind='system'
+   AND s.mode='task' AND s.card_released_at IS NULL AND s.stop_revision=s.applied_stop_revision
+   AND i.trigger_event_id=original.trigger_event_id AND i.admission_epoch=original.admission_epoch
+   AND m.status='active' AND ed.state<>'stopped' AND i.status NOT IN ('canceled','rejected')
+   AND manager_trigger_event_input_allowed(original.id))
+$_$;
+
+
+--
 -- Name: manager_turn_accepts_tool_calls(uuid); Type: FUNCTION; Schema: public; Owner: -
 --
 
@@ -1662,53 +1780,6 @@ CREATE FUNCTION public.manager_turn_accepts_tool_calls(p_turn uuid) RETURNS bool
     AND NOT EXISTS(SELECT FROM manager_task_card_handoffs h WHERE h.source_turn_id=p_turn)
     AND NOT EXISTS(SELECT FROM manager_work_boundaries b WHERE b.turn_id=p_turn)
 $$;
-
-
---
--- Name: manager_conversations; Type: TABLE; Schema: public; Owner: -
---
-
-CREATE TABLE public.manager_conversations (
-    id uuid NOT NULL,
-    workspace_id uuid NOT NULL,
-    agent_id uuid NOT NULL,
-    created_by uuid,
-    title text,
-    lifecycle text DEFAULT 'active'::text NOT NULL,
-    created_at timestamp with time zone DEFAULT now() NOT NULL,
-    archived_at timestamp with time zone,
-    web_user_id uuid,
-    channel_created_by uuid,
-    channel_binding_id uuid,
-    external_chat_id text,
-    channel_identity_epoch bigint DEFAULT 1 NOT NULL,
-    channel_tenant_id text DEFAULT ''::text NOT NULL,
-    channel_chat_type text,
-    channel_thread_id text DEFAULT ''::text NOT NULL,
-    web_group_id uuid,
-    web_group_epoch bigint,
-    web_group_agent_epoch bigint,
-    web_group_boundary bigint DEFAULT 0 NOT NULL,
-    system_owned boolean DEFAULT false NOT NULL,
-    last_message_at timestamp with time zone,
-    workspace_mcp boolean DEFAULT false NOT NULL,
-    mcp_actor_id uuid GENERATED ALWAYS AS (
-CASE
-    WHEN workspace_mcp THEN web_user_id
-    ELSE NULL::uuid
-END) STORED,
-    CONSTRAINT manager_channel_thread_check CHECK (((channel_binding_id IS NOT NULL) OR (channel_thread_id = ''::text))),
-    CONSTRAINT manager_conversation_channel CHECK ((((channel_created_by IS NULL) OR (channel_binding_id IS NOT NULL)) AND ((channel_binding_id IS NULL) OR (((channel_created_by IS NOT NULL) OR system_owned) AND (web_user_id IS NULL) AND (external_chat_id IS NOT NULL) AND (channel_chat_type IS NOT NULL))))),
-    CONSTRAINT manager_conversation_creator CHECK ((((((created_by IS NOT NULL))::integer + ((channel_created_by IS NOT NULL))::integer) + (system_owned)::integer) = 1)),
-    CONSTRAINT manager_conversation_system_group CHECK (((NOT system_owned) OR ((web_group_id IS NOT NULL) OR ((channel_binding_id IS NOT NULL) AND (channel_chat_type = 'group'::text))))),
-    CONSTRAINT manager_conversations_channel_chat_type_check CHECK ((channel_chat_type = ANY (ARRAY['direct'::text, 'group'::text]))),
-    CONSTRAINT manager_conversations_check CHECK (((lifecycle = 'archived'::text) = (archived_at IS NOT NULL))),
-    CONSTRAINT manager_conversations_lifecycle_check CHECK ((lifecycle = ANY (ARRAY['active'::text, 'archived'::text]))),
-    CONSTRAINT manager_conversations_title_check CHECK (((length(title) >= 1) AND (length(title) <= 200))),
-    CONSTRAINT manager_mcp_creator CHECK (((NOT workspace_mcp) OR ((web_user_id IS NOT NULL) AND (created_by = web_user_id) AND (web_group_id IS NULL) AND (channel_binding_id IS NULL)))),
-    CONSTRAINT manager_web_direct_owner CHECK (((web_user_id IS NULL) OR (web_user_id = created_by))),
-    CONSTRAINT manager_web_group_origin CHECK (((web_group_id IS NULL) OR ((channel_binding_id IS NULL) AND (web_user_id IS NULL) AND (web_group_epoch > 0) AND (web_group_agent_epoch > 0))))
-);
 
 
 --
@@ -1747,7 +1818,7 @@ CREATE FUNCTION public.manager_web_task_card_can_comment(card uuid, actor uuid) 
  JOIN platform_members m ON m.workspace_id=k.workspace_id AND m.user_id=actor AND m.status='active'
  JOIN platform_accounts a ON a.id=m.user_id AND a.mcp_workspace_id IS NULL
  WHERE k.id=card AND k.card_title IS NOT NULL AND k.planning_state='started'
- AND (platform_can_manage_agent(k.workspace_id,k.agent_id,actor)
+ AND (k.card_creator_user_id=actor OR platform_can_manage_agent(k.workspace_id,k.agent_id,actor)
  OR EXISTS(SELECT FROM manager_inputs i WHERE i.id=k.source_chat_input_id AND i.session_id=k.source_chat_session_id
  AND i.workspace_id=k.workspace_id AND i.source_kind='user' AND i.channel_principal_id IS NULL AND i.submitted_by=actor)));
 $$;
@@ -2492,6 +2563,11 @@ CREATE TABLE public.manager_channel_deliveries (
     content_format text DEFAULT 'text'::text NOT NULL,
     human_request_ids uuid[] DEFAULT '{}'::uuid[] NOT NULL,
     artifact_id uuid,
+    waiting_since timestamp with time zone,
+    retry_at timestamp with time zone,
+    dispatch_retries integer DEFAULT 0 NOT NULL,
+    waiting_turn_id uuid,
+    CONSTRAINT manager_channel_deliveries_dispatch_retries_check CHECK ((dispatch_retries >= 0)),
     CONSTRAINT manager_channel_deliveries_provider_check CHECK ((provider = ANY (ARRAY['feishu'::text, 'dingtalk'::text, 'wecom'::text]))),
     CONSTRAINT manager_channel_deliveries_status_check CHECK ((status = ANY (ARRAY['pending'::text, 'leased'::text, 'sending'::text, 'accepted'::text, 'sent'::text, 'failed'::text, 'unknown'::text, 'cancelled'::text]))),
     CONSTRAINT manager_channel_delivery_format_check CHECK ((((content_format = ANY (ARRAY['text'::text, 'markdown'::text])) AND (artifact_id IS NULL)) OR ((content_format = ANY (ARRAY['image'::text, 'file'::text])) AND (artifact_id IS NOT NULL)))),
@@ -2657,7 +2733,10 @@ CREATE TABLE public.manager_channel_inbox (
     reaction_ready_at timestamp with time zone,
     reaction_claim_token uuid,
     process_attempts integer DEFAULT 0 NOT NULL,
+    deferred_count integer DEFAULT 0 NOT NULL,
+    first_deferred_at timestamp with time zone,
     CONSTRAINT manager_channel_inbox_chat_type_check CHECK ((chat_type = ANY (ARRAY['direct'::text, 'group'::text]))),
+    CONSTRAINT manager_channel_inbox_deferred_count_check CHECK ((deferred_count >= 0)),
     CONSTRAINT manager_channel_inbox_status_check CHECK ((status = ANY (ARRAY['pending'::text, 'processing'::text, 'history'::text, 'accepted'::text, 'rejected'::text, 'ignored'::text]))),
     CONSTRAINT manager_channel_metadata_object CHECK ((jsonb_typeof(message_metadata) = 'object'::text))
 );
@@ -3205,6 +3284,8 @@ CREATE TABLE public.manager_inputs (
     chat_admission_snapshot jsonb,
     chat_admission_key text,
     chat_lifecycle_epoch bigint,
+    web_group_prefix text,
+    web_group_reply_reason text,
     CONSTRAINT manager_card_control_supplement CHECK (((NOT card_control_supplement) OR ((source_kind = 'system'::text) AND (focus_task_id IS NOT NULL) AND trigger_agent_loop AND (delivery_mode = 'queue'::text)))),
     CONSTRAINT manager_card_handoff_input CHECK (((card_handoff_id IS NULL) OR ((source_kind = ANY (ARRAY['system'::text, 'human_confirmation'::text])) AND trigger_agent_loop AND (delivery_mode = 'queue'::text)))),
     CONSTRAINT manager_human_resume_input CHECK (((human_request_id IS NULL) OR ((source_kind = 'human_confirmation'::text) AND trigger_agent_loop AND (delivery_mode = 'queue'::text) AND (confirmation_request_id IS NULL)))),
@@ -3223,7 +3304,7 @@ CREATE TABLE public.manager_inputs (
     CONSTRAINT manager_inputs_status_check CHECK ((status = ANY (ARRAY['queued'::text, 'started'::text, 'processed'::text, 'canceled'::text, 'rejected'::text]))),
     CONSTRAINT manager_inputs_text_check CHECK (((length(text) <= 65536) AND ((length(text) >= 1) OR (jsonb_array_length(attachments) > 0)))),
     CONSTRAINT manager_inputs_workspace_mcp_actor CHECK (((workspace_mcp_version IS NULL) OR ((workspace_mcp_version > 0) AND (submitted_by IS NOT NULL)))),
-    CONSTRAINT manager_notification_context_only CHECK (((notification_id IS NULL) OR ((NOT trigger_agent_loop) AND (report_id IS NULL) AND (delivery_mode = 'queue'::text)))),
+    CONSTRAINT manager_notification_context_only CHECK (((notification_id IS NULL) OR ((delivery_mode = 'queue'::text) AND (((NOT trigger_agent_loop) AND (report_id IS NULL)) OR (trigger_agent_loop AND (source_kind = 'task_report'::text) AND (report_id IS NOT NULL)))))),
     CONSTRAINT manager_report_source CHECK (((source_kind = 'task_report'::text) = (report_id IS NOT NULL))),
     CONSTRAINT manager_retired_legacy_work_input CHECK (((NOT retired_legacy_work) OR ((source_kind = 'system'::text) AND (NOT trigger_agent_loop) AND (NOT report_enabled) AND (work_assignment_id IS NULL) AND (work_submission_id IS NULL) AND (status = ANY (ARRAY['processed'::text, 'rejected'::text, 'canceled'::text]))))),
     CONSTRAINT manager_task_result_server_source CHECK (((source_kind <> 'task_result'::text) OR ((notification_id IS NOT NULL) AND (NOT trigger_agent_loop)))),
@@ -3347,6 +3428,25 @@ CREATE TABLE public.manager_task_card_editions (
     progress jsonb,
     CONSTRAINT manager_task_card_editions_edition_check CHECK ((edition > 0)),
     CONSTRAINT manager_task_card_editions_state_check CHECK ((state = ANY (ARRAY['working'::text, 'awaiting_files'::text, 'review'::text, 'delivered'::text, 'stopped'::text])))
+);
+
+
+--
+-- Name: manager_task_card_followers; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.manager_task_card_followers (
+    workspace_id uuid NOT NULL,
+    task_id uuid NOT NULL,
+    kind text NOT NULL,
+    subject_id uuid NOT NULL,
+    group_epoch bigint DEFAULT 0 NOT NULL,
+    CONSTRAINT manager_task_card_followers_check CHECK (
+CASE
+    WHEN (kind = 'web_group'::text) THEN (group_epoch > 0)
+    ELSE (group_epoch = 0)
+END),
+    CONSTRAINT manager_task_card_followers_kind_check CHECK ((kind = ANY (ARRAY['user'::text, 'principal'::text, 'web_group'::text, 'channel_group'::text])))
 );
 
 
@@ -3613,6 +3713,9 @@ CREATE TABLE public.manager_tasks (
     card_version bigint DEFAULT 1 NOT NULL,
     handoff_task_space_id uuid,
     execution_task_space_id uuid GENERATED ALWAYS AS (COALESCE(task_space_id, handoff_task_space_id)) STORED,
+    card_creator_user_id uuid,
+    card_creator_principal_id uuid,
+    CONSTRAINT manager_card_single_creator CHECK ((num_nonnulls(card_creator_user_id, card_creator_principal_id) <= 1)),
     CONSTRAINT manager_task_handoff_space_origin CHECK (((handoff_task_space_id IS NULL) OR ((task_space_id IS NULL) AND (conversation_id IS NOT NULL) AND (card_title IS NOT NULL)))),
     CONSTRAINT manager_task_space_owner CHECK (((conversation_id IS NULL) <> (task_space_id IS NULL))),
     CONSTRAINT manager_task_space_source CHECK (((task_space_id IS NULL) OR ((source_chat_session_id IS NULL) AND (source_chat_input_id IS NULL)))),
@@ -3745,7 +3848,7 @@ CREATE TABLE public.manager_trigger_notifications (
     CONSTRAINT manager_trigger_notification_presentation_valid CHECK (((presentation IS NULL) OR (presentation = ANY (ARRAY['task_detail_card'::text, 'task_detail_link'::text])))),
     CONSTRAINT manager_trigger_notifications_content_format_check CHECK ((content_format = ANY (ARRAY['text'::text, 'markdown'::text]))),
     CONSTRAINT manager_trigger_notifications_context_status_check CHECK ((context_status = ANY (ARRAY['pending'::text, 'admitted'::text, 'unavailable'::text, 'suppressed'::text]))),
-    CONSTRAINT manager_trigger_notifications_status_check CHECK ((status = ANY (ARRAY['pending'::text, 'leased'::text, 'sending'::text, 'accepted'::text, 'sent'::text, 'failed'::text, 'unknown'::text, 'cancelled'::text]))),
+    CONSTRAINT manager_trigger_notifications_status_check CHECK ((status = ANY (ARRAY['reporting'::text, 'pending'::text, 'leased'::text, 'sending'::text, 'accepted'::text, 'sent'::text, 'failed'::text, 'unknown'::text, 'cancelled'::text]))),
     CONSTRAINT trigger_notification_source_check CHECK ((((reminder_event_id IS NULL) AND (task_id IS NOT NULL) AND (source_input_id IS NOT NULL)) OR ((reminder_event_id IS NOT NULL) AND (task_id IS NULL) AND (source_input_id IS NULL) AND (source_turn_id IS NULL))))
 );
 
@@ -3801,6 +3904,8 @@ CREATE TABLE public.manager_turns (
     started_at timestamp with time zone DEFAULT now() NOT NULL,
     finished_at timestamp with time zone,
     capability_snapshot jsonb,
+    pending_native_id text,
+    channel_final_parts jsonb,
     CONSTRAINT manager_turns_check CHECK (((status = ANY (ARRAY['running'::text, 'stopping'::text])) = (finished_at IS NULL))),
     CONSTRAINT manager_turns_status_check CHECK ((status = ANY (ARRAY['running'::text, 'stopping'::text, 'completed'::text, 'failed'::text, 'canceled'::text, 'interrupted'::text]))),
     CONSTRAINT manager_turns_turn_no_check CHECK ((turn_no > 0))
@@ -3853,6 +3958,7 @@ CREATE TABLE public.manager_web_group_inbox (
     conversation_id uuid,
     input_id uuid,
     reply_done boolean DEFAULT false NOT NULL,
+    retry_at timestamp with time zone,
     CONSTRAINT manager_web_group_inbox_status_check CHECK ((status = ANY (ARRAY['pending'::text, 'accepted'::text, 'rejected'::text])))
 );
 
@@ -6745,6 +6851,22 @@ ALTER TABLE ONLY public.manager_report_artifacts
 
 
 --
+-- Name: manager_task_reports manager_report_input_chat; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.manager_task_reports
+    ADD CONSTRAINT manager_report_input_chat UNIQUE (source_input_id, target_session_id);
+
+
+--
+-- Name: manager_task_reports manager_report_turn_chat; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.manager_task_reports
+    ADD CONSTRAINT manager_report_turn_chat UNIQUE (source_turn_id, target_session_id);
+
+
+--
 -- Name: manager_session_events manager_session_events_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -6838,6 +6960,14 @@ ALTER TABLE ONLY public.manager_task_card_comments
 
 ALTER TABLE ONLY public.manager_task_card_editions
     ADD CONSTRAINT manager_task_card_editions_pkey PRIMARY KEY (task_id, edition);
+
+
+--
+-- Name: manager_task_card_followers manager_task_card_followers_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.manager_task_card_followers
+    ADD CONSTRAINT manager_task_card_followers_pkey PRIMARY KEY (task_id, kind, subject_id);
 
 
 --
@@ -6950,22 +7080,6 @@ ALTER TABLE ONLY public.manager_task_plan_operations
 
 ALTER TABLE ONLY public.manager_task_reports
     ADD CONSTRAINT manager_task_reports_pkey PRIMARY KEY (id);
-
-
---
--- Name: manager_task_reports manager_task_reports_source_input_id_key; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.manager_task_reports
-    ADD CONSTRAINT manager_task_reports_source_input_id_key UNIQUE (source_input_id);
-
-
---
--- Name: manager_task_reports manager_task_reports_source_turn_id_key; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.manager_task_reports
-    ADD CONSTRAINT manager_task_reports_source_turn_id_key UNIQUE (source_turn_id);
 
 
 --
@@ -8653,6 +8767,13 @@ CREATE INDEX manager_card_edition_inputs ON public.manager_task_card_inputs USIN
 
 
 --
+-- Name: manager_card_following; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX manager_card_following ON public.manager_task_card_followers USING btree (workspace_id, kind, subject_id, task_id);
+
+
+--
 -- Name: manager_channel_conversation_unique; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -8699,6 +8820,13 @@ CREATE INDEX manager_channel_inbox_pending ON public.manager_channel_inbox USING
 --
 
 CREATE INDEX manager_channel_reaction_ready_idx ON public.manager_channel_inbox USING btree (reaction_ready_at, id) WHERE ((reaction_ready_at IS NOT NULL) AND (reaction_claim_token IS NULL));
+
+
+--
+-- Name: manager_channel_waiting_final; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX manager_channel_waiting_final ON public.manager_channel_deliveries USING btree (created_at, id) WHERE (waiting_turn_id IS NOT NULL);
 
 
 --
@@ -9042,6 +9170,20 @@ CREATE INDEX manager_trigger_event_history ON public.manager_trigger_events USIN
 --
 
 CREATE INDEX manager_trigger_notifications_pending ON public.manager_trigger_notifications USING btree (status, created_at, id);
+
+
+--
+-- Name: manager_trigger_report_input; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX manager_trigger_report_input ON public.manager_inputs USING btree (notification_id) WHERE ((notification_id IS NOT NULL) AND (source_kind = 'task_report'::text));
+
+
+--
+-- Name: manager_trigger_reports_waiting; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX manager_trigger_reports_waiting ON public.manager_trigger_notifications USING btree (created_at, id) WHERE (status = 'reporting'::text);
 
 
 --
@@ -9942,6 +10084,14 @@ ALTER TABLE ONLY public.manager_channel_deliveries
 
 ALTER TABLE ONLY public.manager_channel_deliveries
     ADD CONSTRAINT manager_channel_deliveries_inbox_id_fkey FOREIGN KEY (inbox_id) REFERENCES public.manager_channel_inbox(id);
+
+
+--
+-- Name: manager_channel_deliveries manager_channel_deliveries_waiting_turn_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.manager_channel_deliveries
+    ADD CONSTRAINT manager_channel_deliveries_waiting_turn_id_fkey FOREIGN KEY (waiting_turn_id) REFERENCES public.manager_turns(id) ON DELETE CASCADE;
 
 
 --
@@ -10937,6 +11087,14 @@ ALTER TABLE ONLY public.manager_task_card_editions
 
 
 --
+-- Name: manager_task_card_followers manager_task_card_followers_workspace_id_task_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.manager_task_card_followers
+    ADD CONSTRAINT manager_task_card_followers_workspace_id_task_id_fkey FOREIGN KEY (workspace_id, task_id) REFERENCES public.manager_tasks(workspace_id, id) ON DELETE CASCADE;
+
+
+--
 -- Name: manager_task_card_handoff_files manager_task_card_handoff_files_handoff_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -11265,6 +11423,14 @@ ALTER TABLE ONLY public.manager_task_spaces
 
 
 --
+-- Name: manager_tasks manager_tasks_card_creator_user_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.manager_tasks
+    ADD CONSTRAINT manager_tasks_card_creator_user_id_fkey FOREIGN KEY (card_creator_user_id) REFERENCES public.platform_accounts(id);
+
+
+--
 -- Name: manager_tasks manager_tasks_handoff_task_space_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -11302,6 +11468,14 @@ ALTER TABLE ONLY public.manager_tasks
 
 ALTER TABLE ONLY public.manager_tasks
     ADD CONSTRAINT manager_tasks_workspace_id_agent_id_trigger_id_fkey FOREIGN KEY (workspace_id, agent_id, trigger_id) REFERENCES public.manager_triggers(workspace_id, agent_id, id);
+
+
+--
+-- Name: manager_tasks manager_tasks_workspace_id_card_creator_principal_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.manager_tasks
+    ADD CONSTRAINT manager_tasks_workspace_id_card_creator_principal_id_fkey FOREIGN KEY (workspace_id, card_creator_principal_id) REFERENCES public.manager_channel_principals(workspace_id, id);
 
 
 --

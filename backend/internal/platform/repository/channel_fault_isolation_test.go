@@ -122,8 +122,8 @@ func TestChannelOutboxMaintenanceSkipsLockedDelivery(t *testing.T) {
  SELECT $2,$3,i.session_id,i.id,1,$4,1,'completed',now() FROM manager_channel_inbox n JOIN manager_inputs i ON i.id=n.input_id WHERE n.id=$1`, oldInbox, turn, workspace, manager.NewID())
 				reviewExec(t, db, `INSERT INTO manager_task_artifacts(id,turn_id,path,name,media_type,version,size_bytes)
  VALUES($1,$2,'example.csv','example.csv','text/csv','fixture',0)`, artifact, turn)
-				reviewExec(t, db, `INSERT INTO manager_channel_deliveries(id,inbox_id,binding_id,connection_generation,kind,text,created_at,attempts,content_format,artifact_id)
- VALUES($1,$2,$3,1,'artifact:' || $4::uuid::text || ':' || $5::uuid::text,'',now()-interval '10 seconds',3,'file',$5)`, oldID, oldInbox, binding, turn, artifact)
+				reviewExec(t, db, `INSERT INTO manager_channel_deliveries(id,inbox_id,binding_id,connection_generation,kind,text,created_at,attempts,content_format,artifact_id,waiting_since)
+ VALUES($1,$2,$3,1,'artifact:' || $4::uuid::text || ':' || $5::uuid::text,'',now()-interval '10 seconds',3,'file',$5,now()-interval '91 seconds')`, oldID, oldInbox, binding, turn, artifact)
 			}
 			for _, v := range []struct{ id, inbox string }{
 				{nextID, receive("same-destination", "alice")},

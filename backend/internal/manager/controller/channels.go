@@ -110,6 +110,16 @@ func (s *ChannelServer) Routes(mux *http.ServeMux) {
 		}
 		return s.Store.AuthorizeChannelDelivery(r.Context(), r.PathValue("id"), v.LeaseToken)
 	}))
+	mux.HandleFunc("POST /api/internal/v1/channel-deliveries/{id}/release", s.wrap(func(r *http.Request) (any, error) {
+		var v struct {
+			LeaseToken string `json:"lease_token"`
+		}
+		if err := decode(r, &v); err != nil {
+			return nil, err
+		}
+		err := s.Store.ReleaseChannelDelivery(r.Context(), r.PathValue("id"), v.LeaseToken)
+		return map[string]bool{"accepted": err == nil}, err
+	}))
 	mux.HandleFunc("POST /api/internal/v1/channel-deliveries/{id}/complete", s.wrap(func(r *http.Request) (any, error) {
 		var v service.DeliveryCompletion
 		if e := decode(r, &v); e != nil {

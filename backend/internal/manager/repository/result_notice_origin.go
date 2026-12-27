@@ -16,11 +16,12 @@ import (
 )
 
 type triggerEventNotice struct {
-	Issue    *service.TriggerGithubIssue `json:"github_issue,omitempty"`
-	Name     string                      `json:"name,omitempty"`
-	Action   string                      `json:"action,omitempty"`
-	Business string                      `json:"business_key,omitempty"`
-	Entity   string                      `json:"entity_id,omitempty"`
+	TriggerName string                      `json:"trigger_name,omitempty"`
+	Issue       *service.TriggerGithubIssue `json:"github_issue,omitempty"`
+	Name        string                      `json:"name,omitempty"`
+	Action      string                      `json:"action,omitempty"`
+	Business    string                      `json:"business_key,omitempty"`
+	Entity      string                      `json:"entity_id,omitempty"`
 }
 
 func snapshotTriggerEventNotice(b service.Trigger, q service.TriggerAcceptance) triggerEventNotice {
@@ -167,27 +168,43 @@ func scheduledNotice(name, id string, due time.Time) scheduledResultNotice {
 	return v
 }
 
-func loadTriggerEventNotice(ctx context.Context, tx *sql.Tx, task, input string) (resultNoticeOrigin, error) {
-	var kind, eventID, action, eventName, title, legacyRepo string
+// Use the accepted event, including after handoff to a different employee.
+// Only the formatted, allowlisted event fields are included in the report.
+func loadTriggerReport(ctx context.Context, tx *sql.Tx, notice string, src *reportSource, result *service.TaskResult) error {
+	var eventID, action, eventName, title, legacyRepo string
 	var raw []byte
 	var due sql.NullTime
-	err := tx.QueryRowContext(ctx, `SELECT b.kind,COALESCE(e.event_id,''),COALESCE(e.action,''),
- COALESCE(p.event_name,''),COALESCE(k.card_title,s.title,''),CASE WHEN e.binding_version=b.version AND b.config->>'adapter'='github_issue' THEN COALESCE(b.config->>'repository','') ELSE '' END,
+	bg := &triggerReportSource{}
+	err := tx.QueryRowContext(ctx, `SELECT k.id,i.id,COALESCE(n.source_turn_id::text,''),n.result_status,n.text,
+ b.kind,COALESCE(e.payload->'notification_context'->>'trigger_name',
+ CASE WHEN b.kind='schedule' THEN e.payload->'notification_context'->>'name' END,
+ CASE WHEN b.version=n.trigger_version THEN b.name END,''),
+ COALESCE(e.event_id,''),COALESCE(e.action,''),COALESCE(p.event_name,''),COALESCE(k.card_title,s.title,''),
+ CASE WHEN e.binding_version=b.version AND b.config->>'adapter'='github_issue' THEN COALESCE(b.config->>'repository','') ELSE '' END,
  e.payload,e.occurred_at
- FROM manager_tasks k JOIN manager_triggers b ON b.id=k.trigger_id AND b.workspace_id=k.workspace_id
- JOIN manager_inputs i ON i.id=$2 AND i.workspace_id=k.workspace_id JOIN manager_sessions s ON s.id=i.session_id AND s.task_id=k.id
- LEFT JOIN manager_inputs original ON original.id=s.initial_input_id AND original.session_id=s.id
- LEFT JOIN manager_trigger_events e ON e.id=COALESCE(i.trigger_event_id,original.trigger_event_id)
+ FROM manager_trigger_notifications n JOIN manager_tasks k ON k.id=n.task_id
+ JOIN manager_triggers b ON b.id=k.trigger_id AND b.workspace_id=k.workspace_id
+ JOIN manager_inputs i ON i.id=n.source_input_id AND i.workspace_id=k.workspace_id
+ JOIN manager_sessions s ON s.id=i.session_id AND s.task_id=k.id
+ LEFT JOIN manager_trigger_events e ON e.id=COALESCE(i.trigger_event_id,(
+   SELECT original.trigger_event_id FROM manager_sessions base JOIN manager_inputs original ON original.id=base.initial_input_id
+   WHERE base.task_id=k.id AND base.trigger_id=b.id AND NOT base.card_handoff_execution LIMIT 1))
    AND e.task_id=k.id AND e.trigger_id=b.id AND e.workspace_id=k.workspace_id AND e.status='accepted'
  LEFT JOIN manager_webhook_payloads p ON p.event_id=e.id
- WHERE k.id=$1`, task, input).Scan(&kind, &eventID, &action, &eventName, &title, &legacyRepo, &raw, &due)
-	if err == sql.ErrNoRows {
-		return resultNoticeOrigin{}, nil
-	}
+ WHERE n.id=$1`, notice).Scan(&src.task, &src.input, &result.TurnID, &src.status, &src.text, &bg.Kind, &bg.Name,
+		&eventID, &action, &eventName, &title, &legacyRepo, &raw, &due)
 	if err != nil {
-		return resultNoticeOrigin{}, err
+		return err
 	}
-	return formatTriggerEventNotice(kind, eventID, action, eventName, title, legacyRepo, due.Time, raw), nil
+	if due.Valid {
+		bg.OccurredAt = &due.Time
+	}
+	bg.Name = noticeField(bg.Name, 100)
+	origin := formatTriggerEventNotice(bg.Kind, eventID, action, eventName, title, legacyRepo, due.Time, raw)
+	bg.Event = strings.TrimPrefix(origin.heading(), "[系统消息] ")
+	src.trigger = bg
+	src.text = strings.TrimPrefix(src.text, "[系统消息]")
+	return nil
 }
 
 func formatTriggerEventNotice(kind, eventID, action, eventName, title, legacyRepo string, due time.Time, raw []byte) resultNoticeOrigin {

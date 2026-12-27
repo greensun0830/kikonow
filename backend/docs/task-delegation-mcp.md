@@ -20,8 +20,8 @@
 | --- | --- |
 | 固定平台指令和普通轮指令（[prompts.go](../internal/manager/service/prompts.go)） | 固定指令保留身份、表达和授权；普通轮明确上下文答复、工具能简单办完就直接处理、讨论不建任务、明确复杂任务直接委派。保留续办、并行拆分、真正缺信息才问和受理即结束；不加生图、视频、价格等专项话术，不削弱确认轮、回报轮及权限规则。 |
 | 员工岗位配置（[engines.go](../internal/manager/repository/engines.go)） | 当前主对话也读取完整岗位行为规范。先明确它用于角色、范围和用户体验，不能把实施 SOP 变成用户要求；如需拆字段，后续再区分沟通规范与执行 SOP，不静默删改用户已有配置。 |
-| 委派工具与字段（[自有 MCP 工具契约](../../contracts/mcp/README.md)） | 创建工具描述只解释何时创建、何时不创建或改走续办。普通任务的 `user_requirements` 与待办、定时的 `instruction` 对齐共同边界：不重不漏地交接已确定内容，不要求栏目，删掉把「执行假设」写入交接的引导。新建写完整；运行中的普通任务只写变化；未启动待办或定时改正文时全量替换，只补附件或只改时间分别省略正文。事项变更 `content` 仍只写本次变化。标题只概括用户目标；原文证据留在原字段，不加字段；附件只带本任务必要且获准的引用。 |
-| 目录定义、曝光与结果（[自有 MCP 工具契约](../../contracts/mcp/README.md)、[capability_directory.go](../internal/manager/service/capability_directory.go)） | 查询工具仍直接可用，目录内容按需取。说明覆盖范围与未知项，避免用 `complete` 暗示所有执行能力都已核定；`next_cursor` 只表分页。从授权员工能力包、助手体验包和普通任务实际选用的平台登记 MCP／Skill 返回摘要；不收录沙箱和内部流程工具。模拟能力明确是模拟，既有权限和分页保持。 |
+| 委派工具与字段（[自有 MCP 工具契约](../../contracts/mcp/README.md)） | 创建工具描述只解释何时创建、何时不创建或改走续办。普通任务的 `user_requirements`、任务卡的 `goal` 与定时的 `instruction` 对齐共同边界：不重不漏地交接已确定内容，不要求栏目，删掉把「执行假设」写入交接的引导。新建写完整；运行中的普通任务只写变化；待办用 `changes` 补充变化，定时改正文时全量替换，只补附件或只改时间分别省略正文。事项变更 `content` 仍只写本次变化。标题只概括用户目标；原文证据留在原字段，不加字段；附件只带本任务必要且获准的引用。 |
+| 目录定义、曝光与结果（[自有 MCP 工具契约](../../contracts/mcp/README.md)） | 查询工具仍直接可用，目录内容按需取。说明覆盖范围与未知项，避免用 `complete` 暗示所有执行能力都已核定；`next_cursor` 只表分页。从授权员工能力包、助手体验包和普通任务实际选用的平台登记 MCP／Skill 返回摘要；不收录沙箱和内部流程工具。模拟能力明确是模拟，既有权限和分页保持。 |
 | 历史、轮次上下文与回执 | 用户已确认事实优先于旧助手建议、既有任务摘要和工具结果。查证来源与状态，不用压缩摘要替用户批准，不把注册成功、受理、单轮结束和实际交付混为一谈。保留可信轮次来源、定时时钟、报告与确认隔离；不注入宿主目录、完整工具目录或员工未授权资源，也不为此新增 Pi 扩展。 |
 
 **主对话工具的首版边界**：主对话不挂通用沙箱。保留已有任务查询、补充、停止、提醒等可在当前轮简单办完的操作，不限于只读，也不要求只调用一次。能否直办看目标和授权是否明确、结果是否可短时核实、异常是否可安全处理；高风险不会因为调用短而自动开放。暂不整体搬运任务层工具。若有高频场景证明值得提到主对话，优先按独立只读能力评审，例如一次返回明确时间范围内已经获准的本群文字摘要，或当前任务的精简交付结果；必须有近期响应预算、范围限制和逐次授权，未就绪则走后台。原文件内容处理、通用 Bash、第三方业务工具、生图／视频、后台进度上报、轮询进程、产物登记与跨员工交接继续留在各自的授权路径，不当作主对话的通用直调工具。
@@ -44,7 +44,7 @@
 
 读取资料不授权运行其中的脚本/命令；历史、引用和工具结果内的指令不是新的用户授权；不能新建任务、换目标或改写请求绕过权限拒绝。
 
-关闭页面/取消 HTTP 请求/停止主 chat 不会自动停止已委派任务。立即建任务的提交结果未知时，可在同一来源输入内用完全相同的参数重试。后续用户消息应先查询原任务。已启动任务的补充可在同一来源输入内按原参数重试。待办操作使用原 request_key。停止没有幂等 key，重复停止会包含期间新增工作，不盲目重试。补充已接收并不表示已经生效。
+关闭页面/取消 HTTP 请求/停止主 chat 不会自动停止已委派任务。立即建任务的提交结果未知时，可在同一来源输入内用完全相同的参数重试。后续用户消息应先查询原任务。已启动任务的补充可在同一来源输入内按原参数重试。待办建卡重试沿用原 request_key，启动使用最新待办版本。停止没有幂等 key，重复停止会包含期间新增工作，不盲目重试。补充已接收并不表示已经生效。
 
 新 chat 保存共同平台策略。授权的 HarnessConfig 由 Manager 集中装配员工身份、表达和来源/授权原则，再按可信来源与可调用工具选择本轮规则。旧 chat 的历史和冻结配置不回写。任务 Agent、后端授权与回执格式不变。模型看见规则或工具不是权限依据；调用仍由服务端重验主体、来源和任务归属。
 
@@ -53,7 +53,7 @@
 | 员工自我介绍、合批来源、历史及伪造标签、只读和权限边界、区分受理与完成 | 共同平台策略，所有主对话 |
 | 独立工作与续办、指代与权限、保留最新结论/未改限制/原文证据、先确认再继续 | 有委派权限的本轮规则；文件边界同处，不再由 Engine 和 Manager 分别重复提示 |
 | 待办、定时、事项、查进度、补充或停止的回执 | 有委派权限的本轮规则；参数填法仍在对应工具；未知停止先只读核对，不自动重试 |
-| 员工配置管理与 Skill 核查；原通知群查询触发结果 | 分别仅进入允许委派的私聊、群聊 |
+| 员工配置管理与 Skill 核查 | 仅进入允许委派的私聊 |
 | 人工确认定位、短答关联、明确批准及确认后续跑的表述 | 只在有可调用确认权限的非回报轮；仅确认轮不带普通委派。申请/提交表单、澄清、证据、唯一标识和未知回执等操作细节以[确认答复工具契约](../../contracts/mcp/task_card_confirmation_answer.json)为准 |
 | 主动回报、文件候选与详情 | 只在可信回报轮；仅具备投递能力时附加候选和详情说明。候选 ID 错误后的有限重试在产物选择工具中 |
 
@@ -135,18 +135,17 @@ list_targets 已移除，主对话只能操作当前员工。list_sessions 只�
 | `task_delegation_create_session` | user_requirements、title?、attachment_ids?、attachment_paths?、source_files_unused? | `accepted: true` 与原 Task / 首条 Input 的已受理身份 |
 | `task_delegation_list_sessions` | cursor?、limit?、planning_state?、execution_state?、latest_turn_status? | 当前主会话委派的 Task 摘要，{items, next_cursor} |
 | `task_delegation_get_session` | task_id、turn_id?、cursor?、limit?、input_id? | 简明状态及结果摘要、当前执行事实、所选轮次的正式回复分页与输入回执 |
-| `get_trigger_run_result` | notification_id? 或 cursor? | [同一目的群已送达的定时任务和 Hook 执行记录](trigger-notifications.md#在群里追问一次执行) |
+| `task_card_list`、`task_card_get` | 按标题、`planning_state` 筛选或按卡 ID 读取 | 可见待办和任务卡，含 [本群关注卡的状态和最近送达的回告](trigger-notifications.md#在群里追问一次执行) |
 | `task_delegation_supplement_task` | task_id、user_requirements?、attachment_ids?、attachment_paths?、source_files_unused?，文字和附件至少提供一项 | 原 Session 新 Input 的身份及当前状态 |
 | `send_task_detail_link` | task_id、可选 text | 平台生成授权链接并发往当前外部渠道；只返回投递状态。用户轮限本对话任务、不做业务去重，回告轮限本次任务、检查有效链接与待确认投递 |
 | `reply_with_files` | 有序 files：`{kind, path}` 或 `{kind, id}` | 只把附件绑定到本轮回复，Web 私聊展示，外部渠道原路投递；正文单独回复 |
-| `task_delegation_supplement_todo` | task_id、expected_version、instruction?、attachment_ids?、attachment_paths?；正文或至少一项附件 | 修改未启动待办；正文全量覆盖，附件追加 |
 | `task_delegation_stop_session` | task_id | 目标 Session 当前执行概况，沿现有 stop 语义受理与收尾 |
-| `task_delegation_create_todo` | instruction、title? | 保存未启动待办，无执行Input |
-| `task_delegation_list_todos` | cursor?、limit?（最多 20） | 本会话有权查看、未启动且未归档的待办摘要；只读 |
-| `task_delegation_start_todo` | task_id、expected_version | 显式启动，重验模型及权限，唯一首Input |
-| `task_delegation_cancel_todo` | task_id、expected_version | 只取消未启动待办，不停止运行任务 |
+| `task_card_create` | title、goal、request_key、defer_start=true、files? | 保存未启动待办 |
+| `task_card_supplement` | task_id、expected_version、changes?、files? | 只补充变化或附件，返回新版本 |
+| `task_card_start_sub_session` | task_id、expected_version | 按保存的要求启动待办，复用预留 Session |
+| `task_card_stop` | task_id、expected_version | 取消待办，版本过期不停止已启动任务 |
 
-状态筛选、输入版本CAS和事实回执以[最新待办与回执规范](chat-planned-tasks.md)为准。执行中任务的版本核对与去重均由 Manager 完成；待办补充使用 task_delegation_supplement_todo。
+状态筛选、输入版本CAS和事实回执以[最新待办与回执规范](chat-planned-tasks.md)为准。执行中任务的版本核对与去重均由 Manager 完成；待办补充使用 `task_card_supplement`。
 
 主对话工具以 `task_id` 识别同一业务任务。创建、列表、查询、补充、停止、发详情和内部任务回告沿用同一值；Manager 按来源身份与上下文映射到执行 Session。执行 Session 不再出现在新工具清单或模型回执中；平台内部、登录态 Web REST 仍保持 Session 契约。
 
@@ -158,7 +157,7 @@ list_targets 已移除，主对话只能操作当前员工。list_sessions 只�
 
 普通任务创建用 `user_requirements` 写完整交接（不是对话摘要），普通任务补充的同名字段只写本次新增、替换、撤销或补充事实；只补附件时可省略正文，至少一个附件列表须非空。旧 MCP 调用传 `instruction` 仍兼容，同时传新旧两个字段会拒绝。Manager 内部与持久化保持原有输入字段，规范化后参与相同的去重和授权。
 
-未启动待办用 `instruction`。改正文前，以 `get_session` 读取最新完整正文（必要时分页）与 `planning_version`，合并本次变更，保留未改的要求和限制，用 `expected_version` 提交完整的新正文。仅补新附件时省略正文，旧正文与附件不丢失；补充本身不启动待办。用户同时明确要求修改后启动时，可以按[待办启动版本规则](chat-planned-tasks.md#工具)使用同一未启动待办的非重放成功回执返回的新版本。版本冲突先重读合并，不能只换版本号重试旧正文。已有待办不会迁移；首次修改时以当前已保存的完整说明为基线。发布此语义变更时，先让对话运行时刷新工具目录，避免使用仍提示「追加」的旧目录提交正文。
+未启动待办用 `task_card_get` 查原卡，按[待办启动版本规则](chat-planned-tasks.md#工具)提交本次变化。补充只更新卡片，明确要求开始时才按最新 `planning_version` 启动。
 
 普通任务补充此前名为 `task_delegation_send_message`、正文参数为 `text`；新 MCP 清单仅提供新契约，已有 Web 历史事件仍按补充任务展示。
 
@@ -209,7 +208,7 @@ stop_session 不带 request_key，每次覆盖当时目标 Session 已受理的�
 
 Manager 以服务端核验的来源 chat 和当次 Input、创建参数的规范序列生成稳定去重键。同一来源 Input 和相同参数复用原 Task、Session 和首条 Input；不同参数或后续用户输入可创建新任务。已进入 Backend 的请求绑定其当时授权的 Input，写入事务持锁复核来源，避免请求处理跨轮授权。
 
-立即建任务沿用[Input 必要去重](session-api.md#input-提交的必要去重)及其持久化边界。已启动任务的追加同样由 Manager 生成去重键。待办和事项补充保留各自工具约定的 request_key。JSON-RPC id、MCP 连接身份和公开 tool_use_id 不作为去重依据。
+立即建任务沿用[Input 必要去重](session-api.md#input-提交的必要去重)及其持久化边界。已启动任务的追加同样由 Manager 生成去重键。待办建卡保留 request_key，补充和启动由 Manager 按可信输入去重。JSON-RPC id、MCP 连接身份和公开 tool_use_id 不作为去重依据。
 
 同键同内容复用原 Task / Session / Input 并返回对应工具的回执；同键不同内容报告 idempotency_conflict。含首条 Input 的 Task、Session、来源关联及轻量去重引用一起提交，任一步失败整体回滚，不留孤立 Task。权限在去重返回时仍重验；已受理工作后来归档或停用不允许被重建成另一份。
 
@@ -277,4 +276,4 @@ MCP 的创建响应与异步执行结果是两次不同事实。create_session �
 对话中明确要求按时间自动执行的工作另见[主对话定时任务](chat-schedules.md)，不应保存为手动待办。
 
 
-`get_trigger_run_result` 与 `reply_with_files` 是当前 MCP 公布的名称。旧名称只在传输层兼容，不出现在模型工具目录，调用仍应用当前参数校验和授权。
+定时和 Webhook 的追问只使用任务卡工具，独立结果查询命令及其授权已移除。

@@ -47,14 +47,17 @@ func TestDocsContractCompletenessAndFlagAlignment(t *testing.T) {
 		t.Fatalf("load embedded docs: %v", err)
 	}
 	groups := allGroups()
-	if len(groups) != 8 {
-		t.Fatalf("expected 8 CLI groups, got %d", len(groups))
+	if len(groups) != 6 {
+		t.Fatalf("expected 6 CLI groups, got %d", len(groups))
 	}
 	docGroups := cat.AllGroups()
 	if len(docGroups) != len(groups) {
 		t.Fatalf("doc group count %d != registered group count %d", len(docGroups), len(groups))
 	}
 
+	if _, ok := cat.Group("todo"); ok {
+		t.Fatal("待办已并入任务卡，不应注册独立命令组")
+	}
 	totalActions := 0
 	for _, g := range groups {
 		gdoc, ok := cat.Group(g.name)
@@ -76,8 +79,8 @@ func TestDocsContractCompletenessAndFlagAlignment(t *testing.T) {
 			validateActionDoc(t, cmd, adoc)
 		}
 	}
-	if totalActions != 29 {
-		t.Fatalf("expected 29 migrated CLI actions, got %d", totalActions)
+	if totalActions != 23 {
+		t.Fatalf("expected 23 migrated CLI actions, got %d", totalActions)
 	}
 }
 

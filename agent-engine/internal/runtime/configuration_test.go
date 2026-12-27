@@ -345,6 +345,24 @@ func TestMainChatMaterializerUsesOneToolNamespace(t *testing.T) {
 	}
 }
 
+func TestWebGroupCardTools(t *testing.T) {
+	w := Worker{Backend: &integration.Backend{URL: "http://manager.invalid"}}
+	channel := false
+	cfg := integration.HarnessConfig{Mode: "chat", ChatCatalogGroup: true, ChatCatalogChannel: &channel, FixedChatCatalog: true, ChatCatalogTaskCards: true, CardToken: "card"}
+	out := preparedSession{SessionConfig: harness.SessionConfig{ChatMCP: map[string]pi.ChatMCPServer{}}}
+	w.configureChatDelegation(&out, "input", cfg)
+	w.configureFixedChatWorkCatalogue(&out, cfg)
+	spec := out.ChatMCP["task_delegation"]
+	if !slices.Equal(spec.RequiredTools, []string{"task_card_start_sub_session"}) || spec.ToolExposure["reply_with_files"] != "" {
+		t.Fatal(spec)
+	}
+	for _, name := range []string{"task_card_create", "task_card_get", "task_card_list", "task_card_supplement", "task_card_stop"} {
+		if out.ChatMCP["task_cards"].ToolExposure[name] != "direct" {
+			t.Fatal(name)
+		}
+	}
+}
+
 func TestCardDelegationVisibleInOrdinaryIM(t *testing.T) {
 	w := Worker{Backend: &integration.Backend{URL: "http://manager.invalid"}}
 	channel := true

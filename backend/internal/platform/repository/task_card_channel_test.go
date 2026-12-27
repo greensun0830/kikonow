@@ -133,9 +133,13 @@ func testChannelTaskCardStartQuerySupplementStop(t *testing.T, provider, kind st
 		if err != nil {
 			t.Fatal(err)
 		}
-		_, err = store.WorkTool(ctx, manager.WorkScope{Identity: ident.DelegationIdentity, InputID: peerInput}, "list_task_cards", manager.WorkArguments{TaskID: card.TaskID})
-		if err == nil {
-			t.Fatal("other group speaker read private task card")
+		shared, err := store.WorkTool(ctx, manager.WorkScope{Identity: ident.DelegationIdentity, InputID: peerInput}, "list_task_cards", manager.WorkArguments{TaskID: card.TaskID})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var view map[string]any
+		if json.Unmarshal(shared.(json.RawMessage), &view) != nil || view["task_id"] != card.TaskID || view["can_manage"] != false || view["requirements"] != nil || view["sub_session_id"] != nil || view["files"] != nil {
+			t.Fatal("unsafe or missing group summary", view)
 		}
 		for _, op := range []string{"supplement_card", "stop_card"} {
 			if _, e := store.WorkTool(ctx, manager.WorkScope{Identity: ident.DelegationIdentity, InputID: peerInput}, op, manager.WorkArguments{TaskID: card.TaskID, Goal: "无权修改"}); e == nil {

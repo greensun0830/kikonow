@@ -1,4 +1,4 @@
-**主对话待办改造（开发中）**：主对话工具增加待办记录、显式启动和未启动取消，移除目标员工列表；具体状态、事务与边界见[主对话待办](docs/chat-planned-tasks.md)。
+**[主对话待办](docs/chat-planned-tasks.md)** 复用任务卡 MCP。建卡时传 `defer_start=true`，创建人明确要求后按原卡版本启动。定时计划使用 `kiko schedule`。
 
 # backend · 业务与调度后端
 

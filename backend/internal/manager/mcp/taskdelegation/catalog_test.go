@@ -45,10 +45,6 @@ func (s *catalogDelegationStore) AttachReplyFiles(_ context.Context, scope manag
 	return map[string]any{"files": files}, nil
 }
 
-func (s *catalogDelegationStore) ChatTriggerTaskResults(context.Context, manager.DelegationScope, manager.TriggerTaskResultFilter) ([]manager.TriggerTaskResult, error) {
-	return []manager.TriggerTaskResult{}, nil
-}
-
 func TestStableDelegationCatalogPreservesScope(t *testing.T) {
 	secret := strings.Repeat("s", 32)
 	id := manager.DelegationIdentity{SessionID: manager.NewID(), EngineID: manager.NewID(), AssignmentID: manager.NewID(), Generation: 1}

@@ -366,7 +366,7 @@ func (s *Store) HarnessConfig(ctx context.Context, engine, session, assignment s
 		return cfg, "", service.Fail("legacy_work_retired", 422, "旧事项已停用，请使用任务卡交接")
 	}
 	if err == nil && !cfg.ReportOnly && !cfg.ConfirmationOnly {
-		cfg.CardEnabled = cfg.ChatExecution && (cfg.ChatCatalogPrivate || cfg.ChatCatalogChannel)
+		cfg.CardEnabled = cfg.Mode == "chat" && cfg.ChatExecution
 		if cfg.Mode == "task" && cfg.WorkRole == "ordinary" {
 			err = s.DB.QueryRowContext(ctx, "SELECT EXISTS(SELECT FROM manager_tasks WHERE id=$1 AND card_title IS NOT NULL)", cfg.TaskID).Scan(&cfg.CardEnabled)
 		}

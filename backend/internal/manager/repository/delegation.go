@@ -18,6 +18,7 @@ func (s *Store) CardSourceAttachments(ctx context.Context, scope service.Delegat
  FROM manager_tasks k JOIN manager_task_card_artifacts ca ON ca.task_id=k.id JOIN manager_task_artifacts f ON f.id=ca.artifact_id
  JOIN manager_inputs authority ON authority.id=$7
  WHERE k.id=$1 AND k.source_chat_session_id=$2 AND k.workspace_id=$4 AND (f.id::text=ANY($5::text[]) OR f.path=ANY($6::text[]))
+ AND (k.card_creator_user_id IS NULL OR k.card_creator_user_id=authority.submitted_by)
  AND (authority.channel_principal_id IS NULL OR EXISTS(SELECT FROM manager_inputs original WHERE original.id=k.source_chat_input_id AND original.channel_principal_id=authority.channel_principal_id AND original.channel_generation=authority.channel_generation))`,
 		task, scope.Identity.SessionID, scope.ActorID, scope.WorkspaceID, ids, paths, scope.InputID)
 	if err != nil {
@@ -166,9 +167,10 @@ func (s *Store) checkDelegationTx(ctx context.Context, tx *sql.Tx, target servic
 	}
 	err := tx.QueryRowContext(ctx, `SELECT s.id FROM manager_sessions s JOIN manager_tasks t ON t.id=s.task_id WHERE s.id=$1 AND s.workspace_id=$2 AND s.mode='task' AND s.card_released_at IS NULL AND t.source_chat_session_id=$3
  AND NOT EXISTS(SELECT FROM manager_inputs i WHERE i.id=NULLIF($4,'')::uuid AND i.focus_task_id IS NOT NULL AND i.focus_task_id<>t.id)
+ AND (t.card_creator_user_id IS NULL OR t.card_creator_user_id=$7)
  AND (t.card_title IS NULL OR $5::uuid IS NULL OR EXISTS(
  SELECT FROM manager_inputs original WHERE original.id=t.source_chat_input_id AND original.channel_principal_id=$5 AND original.channel_generation=$6))`,
-		target.Session, target.Workspace, target.Source.SessionID, target.SourceInputID, principal, generation).Scan(&id)
+		target.Session, target.Workspace, target.Source.SessionID, target.SourceInputID, principal, generation, target.Actor).Scan(&id)
 	return visibleError(err)
 }
 func (s *Store) DelegatedSession(ctx context.Context, scope service.DelegationScope, id string) (service.Session, error) {
@@ -191,9 +193,10 @@ func (s *Store) delegatedSessionByIdentity(ctx context.Context, scope service.De
 		channelActor, channelGeneration = &scope.Channel.ID, scope.Channel.Generation
 	}
 	err := s.DB.QueryRowContext(ctx, `SELECT s.id FROM manager_sessions s JOIN manager_tasks t ON t.id=s.task_id WHERE s.workspace_id=$1 AND s.conversation_id=$2 AND s.mode='task' AND s.card_released_at IS NULL AND t.source_chat_session_id=$4 AND `+column+`=$3
- AND (NOT $5 OR (t.card_title IS NOT NULL AND t.planning_state='started' AND ($6::uuid IS NULL OR EXISTS(
+ AND (t.card_creator_user_id IS NULL OR t.card_creator_user_id=$8)
+ AND (NOT $5 OR (t.card_title IS NOT NULL AND (t.planning_state='started' OR ($9 AND t.planning_state='planned')) AND ($6::uuid IS NULL OR EXISTS(
  SELECT FROM manager_inputs original WHERE original.id=t.source_chat_input_id AND original.channel_principal_id=$6 AND original.channel_generation=$7))))`,
-		scope.WorkspaceID, scope.ConversationID, id, scope.Identity.SessionID, scope.CardOnly, channelActor, channelGeneration).Scan(&found)
+		scope.WorkspaceID, scope.ConversationID, id, scope.Identity.SessionID, scope.CardOnly, channelActor, channelGeneration, scope.ActorID, taskID).Scan(&found)
 	if err != nil {
 		return service.Session{}, visibleError(err)
 	}

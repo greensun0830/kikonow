@@ -109,6 +109,11 @@ func TestChannelArtifactDeliveryRetriesAreBoundedAndIndependent(t *testing.T) {
 					t.Fatalf("missing attachment attempt %d", attempt)
 				}
 			}
+			if scenario == "expired_claim" {
+				// Claims alone never exhaust the retry budget. Simulate the
+				// independent connection deadline before expecting release.
+				reviewExec(t, db, `UPDATE manager_channel_deliveries SET waiting_since=now()-interval '91 seconds' WHERE id=$1`, deliveries[first])
+			}
 			batch := claim()
 			if len(batch) != 1 || batch[0].ID != deliveries[next] {
 				t.Fatalf("sibling attachment was not released independently: %+v", batch)

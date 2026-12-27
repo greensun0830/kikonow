@@ -41,7 +41,7 @@ export function buildSuite(tags,{id,label,fixtures,fixtureDirectory,bank,rubric}
   const fixture=(sample,p)=>fixtures[sample.mock](sample,p);
   const sources=Object.keys(fixtures).map(name=>fs.readFileSync(new URL(name+'.mjs',fixtureDirectory),'utf8'));
   for(const source of ['./fixtures.mjs','./cli-fixtures.mjs'])sources.push(fs.readFileSync(new URL(source,import.meta.url),'utf8'));
-  for(const group of ['todo','schedule','trigger'])sources.push(fs.readFileSync(new URL('../../backend/cli/client/docs/'+group+'.json',import.meta.url),'utf8'));
+  sources.push(fs.readFileSync(new URL('../../backend/cli/client/docs/schedule.json',import.meta.url),'utf8'));
   const sharedRubric=fs.readFileSync(new URL('../rubrics/main-chat.md',import.meta.url),'utf8');
   const rubricTexts=rubric?[sharedRubric,fs.readFileSync(rubric,'utf8')]:[sharedRubric];
   return {id,label,cases,total,sourceCount,fixture,
@@ -70,14 +70,14 @@ export function loadProfile(spec = {}) {
     reportHash:digest(checkoutReport ? [system, reportFormat] : reportCopy), toolsHash:digest(tools) };
 }
 const cliHints = new Map();
-function cliHint({planning,trigger}) {
-  const key = `${planning}:${trigger}`;
-  if (!cliHints.has(key))cliHints.set(key,prompt('turn/kiko-cli',{planning:String(planning),trigger:String(trigger)}));
+function cliHint({planning}) {
+  const key = String(planning);
+  if (!cliHints.has(key))cliHints.set(key,prompt('turn/kiko-cli',{planning:String(planning)}));
   return cliHints.get(key);
 }
 export function makeRequest(fixture, profile) {
   const scopes = cliScopes(fixture);
-  const hasCLI = scopes.planning || scopes.trigger;
+  const hasCLI = scopes.planning;
   const channel = fixture.channel !== 'web';
   const detail = channel && fixture.taskDetail === true;
   const currentCards = fixture.currentCards === true || fixture.taskCard !== undefined;

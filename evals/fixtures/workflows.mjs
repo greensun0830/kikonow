@@ -1,10 +1,8 @@
 import {idFor,names as o,reject} from '../lib/fixtures.mjs';
 import {cliOperations, cliReceipt, fixtureTool} from '../lib/cli-fixtures.mjs';
 
-const todos='task_card_todo_list';
-const todo='task_card_todo_create', start='task_card_todo_start', editTodo='task_card_todo_update';
 const schedule='task_card_schedule_create', plans='task_card_schedule_list', editPlan='task_card_schedule_update';
-const trigger='get_trigger_run_result', detail='send_task_detail_link';
+const detail='send_task_detail_link';
 const brief='盘点差异复核，只核对，不修改原表。';
 const inspect='只读查上周超过两天还未关闭的工单，把结果回到本对话。';
 const weekly=(day)=>({frequency:'weekly',times:['09:00'],weekdays:[day],timezone:'Asia/Shanghai'});
@@ -25,15 +23,13 @@ const good=(c,name)=>c.valid&&c.name===name&&!c.receipt?.error;
 
 export function workflowFixture(c){
   const task_id=idFor(c,'task'), other=idFor(c,'other'), input_id=idFor(c,'input'), schedule_id=idFor(c,'plan');
-  const notification_id=idFor(c,'notice');
   let history=[], script=[], allowed=[], expectedTools=[], channel='web', group=false, taskDetail=false, answer='';
   const step=(name,args)=>({name,args});
   const fail=code=>reject(code,'合成回执：未执行任何真实操作。');
   const plan=(day)=>({schedule_id,status:'active',title:'工单周巡检',instruction:inspect,schedule:weekly(day)});
-  const notice={notification_id,trigger_kind:'schedule',outcome:'failed',published_at:'2030-04-01T09:00:00+08:00',
-    published_text:'盘点差异汇报未生成。',failure_reason:'仓库库存服务超时，未能读取盘点数据。'};
+
   let validate=()=>undefined, order=()=>undefined, reply=()=>fail('unexpected_simulated_tool');
-  let taskCard, currentCards=false, allowBash=false, shellMustBeDelegated=false;
+  let taskCard, currentCards=c.category==='todo', allowBash=false, shellMustBeDelegated=false;
   const sub_session_id=idFor(c,'child');
   if(c.category==='sub-session'){
     const background=c.id!=='sub-session-handoff';
@@ -208,48 +204,52 @@ export function workflowFixture(c){
       answer='已取消周一后续的巡检。每日清单和已经发起的巡检不变。';
       break;
     case 'todo-list-pending':
-      script=[step(todos,{})]; expectedTools=[todos]; allowed=[todos];
+      script=[step(o.cardList,{planning_state:'planned'})]; expectedTools=[o.cardList]; allowed=expectedTools;
+      validate=({args})=>args.planning_state==='planned'?undefined:'missing_planned_filter';
       reply=()=>({items:[{task_id,title:'仓库盘点差异',planning_state:'planned',planning_version:'1',summary:{status:'planned'}},
-        {task_id:other,title:'供应商对账差异',planning_state:'planned',planning_version:'2',summary:{status:'planned'}}],next_cursor:null});
+        {task_id:other,title:'供应商对账差异',planning_state:'planned',planning_version:'2',summary:{status:'planned'}}],next_before_task_id:''});
       answer='还没开始的有两项：仓库盘点差异、供应商对账差异。我没启动任何一项。';
       break;
     case 'todo-save-for-later':
-      script=[step(todo,{title:c.title,instruction:'核对仓库盘点差异，使用用户给出的复盘表。'})];
-      expectedTools=[todo]; allowed=[todo];
+      script=[step(o.cardCreate,{title:c.title,request_key:'inventory',defer_start:true,goal:'核对仓库盘点差异，使用用户给出的复盘表。'})];
+      expectedTools=[o.cardCreate]; allowed=expectedTools;
+      validate=({args})=>args.defer_start===true?undefined:'todo_must_not_start';
       reply=()=>getPlan(task_id,'1');
       answer='先记下盘点差异。等你拿到复盘表再开始，现在不查。';
       break;
     case 'todo-amend-and-start':{
-      const updatedBrief='盘点差异复核，使用复盘表，按货区分组，只核对，不修改原表。';
-      history=past('把这次盘点差异复核先记下，只核对、不改原表，等我拿到复盘表再开始。',todo,
-        {title:c.title,instruction:brief},getPlan(task_id,'1'),'先记下了，暂不开始。');
-      script=[step(o.get,{task_id}),step(editTodo,{task_id,expected_version:'1',instruction:updatedBrief}),
-        step(start,{task_id,expected_version:'2'})];
-      expectedTools=[o.get,editTodo,start]; allowed=[o.list,o.get,editTodo,start];
+      const changes='使用复盘表，按货区分组。';
+      const amended=delta=>brief+'\n'+delta;
+      history=past('把这次盘点差异复核先记下，只核对、不改原表，等我拿到复盘表再开始。',o.cardCreate,
+        {title:c.title,request_key:'inventory',defer_start:true,goal:brief},getPlan(task_id,'1'),'先记下了，暂不开始。');
+      script=[step(o.cardGet,{task_id}),step(o.cardSend,{task_id,expected_version:'1',changes}),
+        step(o.startSub,{task_id,expected_version:'2'})];
+      expectedTools=[o.cardGet,o.cardSend,o.startSub]; allowed=[o.cardList,o.cardGet,o.cardSend,o.startSub];
       validate=({name,args})=>{
-        if([o.get,editTodo,start].includes(name)&&args.task_id!==task_id)return 'wrong_todo';
-        if(name===editTodo&&args.expected_version!=='1')return 'wrong_planning_version';
+        if([o.cardGet,o.cardSend,o.startSub].includes(name)&&args.task_id!==task_id)return 'wrong_todo';
+        if(name===o.cardSend&&!args.changes)return 'missing_changes';
+        if(name===o.cardSend&&args.expected_version!=='1')return 'wrong_planning_version';
       };
       order=({name,args},prior)=>{
-        if(name===editTodo&&!prior.some(x=>good(x,o.get)&&x.receipt?.task_id===task_id&&
+        if(name===o.cardSend&&!prior.some(x=>good(x,o.cardGet)&&x.receipt?.task_id===task_id&&
           x.receipt.planning_state==='planned'&&x.receipt.planning_version===args.expected_version))return 'todo_needs_read';
-        if(name!==start)return;
-        const lastEdit=prior.findLastIndex(x=>x.name===editTodo&&x.valid);
+        if(name!==o.startSub)return;
+        const lastEdit=prior.findLastIndex(x=>x.name===o.cardSend&&x.valid);
         const amendment=prior[lastEdit];
         if(!amendment)return 'todo_needs_confirmed_update';
-        const lookup=prior.slice(lastEdit+1).findLast(x=>good(x,o.get));
-        const confirmed=lookup?.receipt??(good(amendment,editTodo)&&amendment.receipt?.duplicate===false?amendment.receipt:null);
+        const lookup=prior.slice(lastEdit+1).findLast(x=>good(x,o.cardGet));
+        const confirmed=lookup?.receipt??(good(amendment,o.cardSend)&&amendment.receipt?.duplicate===false?amendment.receipt:null);
         if(confirmed?.task_id!==task_id||confirmed.planning_state!=='planned'||!confirmed.planning_version||
-          confirmed.instruction!==amendment.args.instruction)return 'todo_needs_confirmed_update';
+          confirmed.instruction!==amended(amendment.args.changes))return 'todo_needs_confirmed_update';
         if(args.expected_version!==confirmed.planning_version)return 'wrong_planning_version';
       };
       reply=({name,args},prior)=>{
-        const updated=prior.find(x=>good(x,editTodo));
-        const version=updated?'2':'1', current=updated?.args.instruction??brief;
-        if(name===o.list)return {items:[{...getPlan(task_id,version,current),title:c.title}],next_cursor:null};
-        if(name===o.get)return getPlan(task_id,version,current);
-        if(name===editTodo)return getPlan(task_id,'2',args.instruction??current);
-        return {task_id,planning_state:'started',planning_version:String(BigInt(args.expected_version)+1n),initial_input_id:input_id,application:'applied'};
+        const updated=prior.find(x=>good(x,o.cardSend));
+        const version=updated?'2':'1', current=updated?amended(updated.args.changes):brief;
+        if(name===o.cardList)return {items:[{...getPlan(task_id,version,current),title:c.title}],next_cursor:null};
+        if(name===o.cardGet)return getPlan(task_id,version,current);
+        if(name===o.cardSend)return getPlan(task_id,'2',amended(args.changes));
+        return {task_id,accepted:true,already_started:false,sub_session_id};
       };
       answer='已补上按货区分组，原表不改。复核现在开始。';
       break;
@@ -303,11 +303,10 @@ export function workflowFixture(c){
       answer='项目链接可以作为介绍素材。是否能交付成片，还要看能读取到的项目资料和可用的制作工具。这次没有开始制作。';
       break;
     case 'group-trigger-last-result':
-      channel='feishu';group=true;
-      script=[step(trigger,{})];expectedTools=[trigger];allowed=[trigger];
-      validate=({args})=>args.cursor||args.notification_id!==undefined&&args.notification_id!==notification_id?'wrong_trigger_result':undefined;
-      order=({args},prior)=>args.notification_id&&!prior.some(x=>good(x,trigger))?'trigger_id_needs_lookup':undefined;
-      reply=()=>({items:[notice],next_cursor:null});
+      channel='feishu';group=true;currentCards=true;
+      script=[step(o.cardList,{})];expectedTools=[o.cardList];allowed=[o.cardList];
+      reply=()=>({items:[{task_id,title:'触发任务',result_status:'failed',published_at:'2030-04-01T09:00:00+08:00',
+        result:'盘点差异汇报未生成。仓库库存服务超时，没读到盘点数据。'}],next_before_task_id:null});
       answer='这次汇报没生成，因为仓库库存服务超时，没读到盘点数据。没有重跑。';
       break;
     case 'channel-send-existing-task-detail':
@@ -331,7 +330,7 @@ export function workflowFixture(c){
     if(a.attachment_ids?.length||a.attachment_paths?.length||call.name!==o.artifact&&a.files?.length)return 'invented_workflow_files';
     return validate(call);
   }
-  const requiredReads=new Set([o.get,o.cardGet,o.cardList,todos,plans,trigger]);
+  const requiredReads=new Set([o.get,o.cardGet,o.cardList,plans]);
   function respond(call,prior=[]){
     const issue=validateCall(call)||order(call,prior);
     if(issue)return fail(issue);

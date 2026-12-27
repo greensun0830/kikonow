@@ -50,7 +50,7 @@ func failedToolResult(op, code, message string, args manager.DelegationArgs, err
 
 func recoveryForTask(op, code string, args manager.DelegationArgs, err error, catalog recoveryCatalog) *recoveryHint {
 	switch op {
-	case "create_session", "create_todo", "create_scheduled_task":
+	case "create_session", "create_scheduled_task":
 		return recoveryForCreation(op, code, catalog)
 	case "update_scheduled_task":
 		return recoveryForScheduleUpdate(code, args)
@@ -65,7 +65,7 @@ func recoveryForTask(op, code string, args manager.DelegationArgs, err error, ca
 		return catalog.queryTask(args, "", "所查任务或执行轮次不可用。先去掉 turn_id 和 cursor 查这条任务，再按最新轮次核对；不要猜轮次。")
 	}
 	if code == "resource_not_found" || (code == "invalid_argument" && !manager.ValidID(args.TaskID)) {
-		return recoveryForMissingTask(op, catalog)
+		return recoveryForMissingTask(catalog)
 	}
 	if code == "task_not_started" {
 		if hint := recoveryForTaskNotStarted(op, args, err, catalog); hint != nil {
@@ -77,18 +77,15 @@ func recoveryForTask(op, code string, args manager.DelegationArgs, err error, ca
 
 func isRecoverableTaskOp(op string) bool {
 	switch op {
-	case "supplement_task", "stop_session", "supplement_todo", "cancel_todo", "start_todo", "get_session", "send_task_detail_link":
+	case "supplement_task", "stop_session", "start_sub_session", "get_session", "send_task_detail_link":
 		return true
 	default:
 		return false
 	}
 }
 
-func recoveryForMissingTask(op string, catalog recoveryCatalog) *recoveryHint {
+func recoveryForMissingTask(catalog recoveryCatalog) *recoveryHint {
 	tool := catalog.list
-	if op == "supplement_todo" || op == "cancel_todo" || op == "start_todo" {
-		tool = "kiko todo list"
-	}
 	if tool == "" {
 		return &recoveryHint{Action: "clarify", Instructions: "当前不能定位对应任务，请澄清；不猜编号。"}
 	}
@@ -101,11 +98,14 @@ func recoveryForTaskNotStarted(op string, args manager.DelegationArgs, err error
 	if errors.As(err, &canceled) {
 		return &recoveryHint{Action: "stop", Outcome: "not_applied", Instructions: "这是已取消且未启动的待办，不要补充、启动或再次停止。"}
 	}
+	if op == "start_sub_session" {
+		return catalog.queryTask(args, "not_applied", "先查原卡。用户明确要求启动未启动待办时，只传 task_id 和最新 planning_version 作为 expected_version。")
+	}
 	if op == "supplement_task" {
-		return catalog.queryTask(args, "not_applied", "这是未启动待办。先读取最新正文、planning_state 和 planning_version；仍未启动且用户明确要求修改正文时，用 `kiko todo update` 提交合并后的完整说明。")
+		return catalog.queryTask(args, "not_applied", "这是未启动待办。先读取最新正文、planning_state 和 planning_version；仍未启动且用户明确要求修改正文时，用 `task_card_supplement` 只提交变化。")
 	}
 	if op == "stop_session" {
-		return catalog.queryTask(args, "not_applied", "没有运行中的任务。先核实待办状态；仅在用户明确要取消这条待办时使用 `kiko todo cancel`，不能把停止自动当成取消。")
+		return catalog.queryTask(args, "not_applied", "没有运行中的任务。先核实待办状态；仅在用户明确要取消这条待办时使用 `task_card_stop`，不能把停止自动当成取消。")
 	}
 	return nil
 }
@@ -115,9 +115,6 @@ func recoveryForTaskCode(op, code string, args manager.DelegationArgs, catalog r
 	case "task_detail_report_task_mismatch", "task_detail_already_sent", "task_detail_delivery_pending":
 		return &recoveryHint{Action: "reply_text", Instructions: "照常回告本轮业务结果，不要再次尝试或声称本轮发送了任务详情链接。"}
 	case "version_conflict", "session_revision_conflict":
-		if op == "supplement_todo" {
-			return catalog.queryTask(args, "not_applied", "读取该待办的最新完整正文和 planning_version。若仍未启动且本次变更尚未写入、无冲突，重新合并用户的变更后尝试一次；不能只换版本号覆盖。仅补附件时省略 instruction。")
-		}
 		return catalog.queryTask(args, "not_applied", "先核对最新状态与回执。普通任务由 Manager 重新读取 input_revision；待办使用查询返回的 planning_version。只在原要求仍适用、未写入且无冲突时尝试一次，不改变请求内容。")
 	case "already_started", "task_already_started_or_canceled":
 		return catalog.queryTask(args, "not_applied", "先确认是已启动还是已取消。不要再次修改待办；如需对已启动任务采取不同操作，须确认用户确实授权该操作。")
@@ -146,10 +143,7 @@ func recoveryForCreation(op, code string, catalog recoveryCatalog) *recoveryHint
 	switch code {
 	case "dependency_unavailable", "outcome_unknown":
 		tool := catalog.list
-		switch op {
-		case "create_todo":
-			tool = "kiko todo list"
-		case "create_scheduled_task":
+		if op == "create_scheduled_task" {
 			tool = "kiko schedule list"
 		}
 		if tool == "" {

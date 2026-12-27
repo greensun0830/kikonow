@@ -102,6 +102,35 @@ test('task center shows only cards and my confirmations; old board links fall ba
     assert.ok(!m.calls.some(call => call.url.includes('/work-items?')));
   } finally { await m.cleanup(); }
 });
+test('shared card reads avoid comment and execution endpoints, creator manages the current edition', async () => {
+  let shared = true;
+  const override = (url, init) => {
+    if (url.endsWith('/tasks/one')) return Response.json({ ...task(), card_facts_only: true,
+      card: { edition: 1, version: '4', state: 'review', business_state: 'review', title: '月报',
+        shared_only: shared, can_manage: !shared, required_files: [], files: [],
+        ...(shared ? {} : { creator: '张三', followers: [{ kind: 'web_group', id: 'g1', name: '运营群' }] }) } });
+    if (url.endsWith('/comments')) return Response.json({ items: [], can_comment: !shared, can_stop: !shared });
+    if (url.endsWith('/followers') && init.method === 'POST') return Response.json({ updated: true });
+  };
+  const ro = await mount(Detail, override);
+  try {
+    assert.match(ro.host.textContent, /共享只读/);
+    assert.match(ro.host.textContent, /待验收/);
+    assert.equal(ro.host.querySelector('.accept'), null);
+    assert.ok(!ro.calls.some(({ url }) => /comments|sessions|followers/.test(url)));
+  } finally { await ro.cleanup(); }
+  shared = false;
+  const rw = await mount(Detail, override);
+  try {
+    assert.ok(rw.host.querySelector('.accept'));
+    assert.match(rw.host.textContent, /张三/);
+    rw.host.querySelector('.audience .person button').click();
+    await wait();
+    const mutation = rw.calls.find(({ url, init }) => url.endsWith('/followers') && init.method === 'POST');
+    assert.deepEqual(JSON.parse(mutation.init.body), { kind: 'web_group', id: 'g1', version: '4', remove: true });
+  } finally { await rw.cleanup(); }
+});
+
 test('card-only Web access uses the same server controls for commenting, stopping and restarting', async () => {
   let state = 'working', edition = 1, writer = true;
   const override = (url, init) => {

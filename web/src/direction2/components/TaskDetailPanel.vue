@@ -20,7 +20,7 @@ import SessionMarkdown from './SessionMarkdown.vue';
 import TaskSupplementReceipts from './TaskSupplementReceipts.vue';
 import TaskProgressSummary from './TaskProgressSummary.vue';
 import { usePublicTaskDetail } from '../composables/usePublicTaskDetail';
-import { sessionStatus, taskOriginLabel, taskPhaseLabel, triggerCardSpace, workItemProgress } from '../utils/session-presentation';
+import { sessionStatus, taskOriginLabel, taskPhaseLabel, taskCardState, taskDisplayTitle, triggerCardSpace, workItemProgress } from '../utils/session-presentation';
 import { classifyArtifact, fileExtension, formatArtifactSize, parseCsvRows } from '../utils/artifact-preview';
 import { formatDateTime, t } from '../i18n';
 
@@ -161,7 +161,9 @@ const executionLabel = computed(() => detail.value?.execution.block_reason === '
       ? t('tasks.detail.execution.plannedCanceled')
       : workItemProgress(detail.value?.execution) || (detail.value?.execution.required_actions?.length ? t('tasks.detail.execution.awaitingConfirmation') : detail.value?.execution.state === 'idle' ? t('tasks.shared.noActiveTurn') : sessionStatus(detail.value?.execution.state)));
 const primaryPhase = computed(() => progress.value?.phase || guestTask.value?.status || detail.value?.execution.state || '');
-const primaryStatusLabel = computed(() => progress.value?.phase
+const primaryStatusLabel = computed(() => detail.value?.card?.business_state
+  ? taskCardState(detail.value).label
+  : progress.value?.phase
   ? taskPhaseLabel(progress.value.phase)
   : guestTask.value
     ? taskPhaseLabel(guestTask.value.status)
@@ -571,7 +573,7 @@ onUnmounted(() => {
         />
         <div class="task-summary">
           <div class="title-row">
-            <h2>{{ (detail?.title ?? guestTask?.title) || t('tasks.shared.untitledTask') }}</h2>
+            <h2>{{ detail ? taskDisplayTitle(detail) : guestTask?.title || t('tasks.shared.untitledTask') }}</h2>
             <span class="status-badge" :class="primaryPhase">
               {{ primaryStatusLabel }}
             </span>
@@ -635,8 +637,8 @@ onUnmounted(() => {
       :workspace="workspaceId" :space-id="visibleTaskSpace" :task-id="detail.task_id" />
 
     <template v-if="detail?.card && (detail.inline || detail.card_facts_only)">
-      <TaskCard :workspace="workspaceId" :task="detail" @changed="refresh()" />
-      <TaskCardComments :key="detail.task_id" :workspace="workspaceId" :task-id="detail.task_id" :version="detail.card.version" :edition="detail.card.edition" :waiting="!!detail.card.waiting_confirmation" @submitted="commandAccepted" />
+      <TaskCard show-audience :workspace="workspaceId" :task="detail" @changed="refresh()" />
+      <TaskCardComments v-if="!detail.card.shared_only" :key="detail.task_id" :workspace="workspaceId" :task-id="detail.task_id" :version="detail.card.version" :edition="detail.card.edition" :waiting="!!detail.card.waiting_confirmation" @submitted="commandAccepted" />
     </template>
     <template v-else-if="detail || guestTask">
       <div v-if="detail && (detail.execution.queued_input_count || detail.execution.background_process_count === null || detail.execution.background_process_count || detail.latest_turn?.has_unknown_tool_results || planned)" class="runtime-strips">
@@ -668,8 +670,8 @@ onUnmounted(() => {
       <div class="workspace-body" :class="{ 'dual-pane': showDualSurface }">
         <!-- Left / Primary Pane: Sequential Agent Stream -->
         <div v-show="showDualSurface ? !narrow || !mobileSurface : tab === 'process'" class="process">
-          <TaskCard v-if="detail?.card" :workspace="workspaceId" :task="detail" @changed="refresh()" />
-          <TaskCardComments v-if="detail?.card" :key="detail.task_id" :workspace="workspaceId" :task-id="detail.task_id" :version="detail.card.version" :edition="detail.card.edition" :waiting="!!detail.card.waiting_confirmation" @submitted="commandAccepted" />
+          <TaskCard show-audience v-if="detail?.card" :workspace="workspaceId" :task="detail" @changed="refresh()" />
+          <TaskCardComments v-if="detail?.card && !detail.card.shared_only" :key="detail.task_id" :workspace="workspaceId" :task-id="detail.task_id" :version="detail.card.version" :edition="detail.card.edition" :waiting="!!detail.card.waiting_confirmation" @submitted="commandAccepted" />
           <PublishedTaskImages v-if="!detail?.card && detail?.images?.length" :workspace="workspaceId" :task="detail.task_id" :images="detail.images" />
           <PublishedTaskVideos v-if="!detail?.card && detail?.videos?.length" :workspace="workspaceId" :task="detail.task_id" :videos="detail.videos" />
           <p v-for="v in detail?.video_generations" :key="v.generation_id">{{ t('tasks.detail.videoGeneration', { seconds: v.seconds, status: videoStates[v.status] || v.status }) }}</p>

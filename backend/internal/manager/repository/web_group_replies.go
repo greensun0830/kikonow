@@ -48,6 +48,20 @@ func (s *Store) materializeFinalWebGroupReplies(ctx context.Context) error {
 	}
 	return result
 }
+
+// Scope the cancellation exception to the original group and membership.
+const stoppedWebGroupNotice = `i.turn_id IS NULL AND i.cancel_reason='session_stopped' AND i.source_kind='user'
+ AND s.lifecycle='active' AND c.lifecycle='active'
+ AND EXISTS(SELECT FROM manager_web_group_inbox n
+ JOIN platform_web_groups g ON g.id=n.group_id AND g.workspace_id=i.workspace_id
+ JOIN platform_web_group_agents ga ON ga.group_id=g.id AND ga.agent_id=s.agent_id
+ JOIN platform_web_group_members gm ON gm.group_id=g.id AND gm.user_id=i.submitted_by
+ WHERE n.input_id=i.id AND n.status='accepted' AND n.group_id=c.web_group_id AND n.agent_id=s.agent_id
+ AND n.sender_id=i.submitted_by AND n.conversation_id=c.id AND n.group_epoch=g.admission_epoch
+ AND n.member_epoch=gm.admission_epoch AND n.agent_epoch=ga.admission_epoch
+ AND gm.admission_epoch=i.web_group_member_epoch AND c.web_group_epoch=g.admission_epoch AND c.web_group_agent_epoch=ga.admission_epoch
+ AND platform_web_group_agent_allowed(i.workspace_id,g.id,s.agent_id,i.submitted_by))`
+
 func (s *Store) materializeWebGroupReply(ctx context.Context, id, group string) error {
 	tx, err := s.DB.BeginTx(ctx, nil)
 	if err != nil {
@@ -61,9 +75,10 @@ func (s *Store) materializeWebGroupReply(ctx context.Context, id, group string) 
 	if err = tx.QueryRowContext(ctx, `SELECT id FROM platform_web_groups WHERE id=$1 FOR SHARE`, group).Scan(&locked); err != nil {
 		return err
 	}
-	var w, agent, input, state, turn, name string
+	var w, agent, input, state, turn, name, reason string
 	var allowed bool
-	err = tx.QueryRowContext(ctx, `SELECT i.workspace_id,s.agent_id,i.id,i.status,COALESCE(t.status,''),a.name,manager_runtime_input_actor_allowed(i.id) AND manager_execution_epoch_matches(i.id,a.admission_epoch) AND a.enabled FROM manager_inputs i JOIN manager_sessions s ON s.id=i.session_id JOIN manager_conversations c ON c.id=s.conversation_id JOIN platform_agents a ON a.id=s.agent_id LEFT JOIN manager_turns t ON t.id=i.turn_id WHERE i.id=$1 AND c.web_group_id=$2 AND s.mode='chat' AND i.trigger_agent_loop AND NOT i.web_group_reply_done AND (i.status IN ('rejected','canceled') OR (i.id=t.input_id AND t.status IN ('completed','failed','canceled','interrupted'))) AND NOT EXISTS(SELECT FROM manager_chat_intermediate_replies p WHERE p.turn_id=t.id) FOR UPDATE OF i FOR SHARE OF a`, id, group).Scan(&w, &agent, &input, &state, &turn, &name, &allowed)
+	err = tx.QueryRowContext(ctx, `SELECT i.workspace_id,s.agent_id,i.id,i.status,COALESCE(t.status,''),a.name,COALESCE((CASE WHEN i.status='canceled' THEN `+stoppedWebGroupNotice+` ELSE manager_runtime_input_actor_allowed(i.id) END)
+ AND manager_execution_epoch_matches(i.id,a.admission_epoch) AND a.enabled,false),COALESCE(i.cancel_reason,'') FROM manager_inputs i JOIN manager_sessions s ON s.id=i.session_id JOIN manager_conversations c ON c.id=s.conversation_id JOIN platform_agents a ON a.id=s.agent_id LEFT JOIN manager_turns t ON t.id=i.turn_id WHERE i.id=$1 AND c.web_group_id=$2 AND s.mode='chat' AND i.trigger_agent_loop AND NOT i.web_group_reply_done AND (i.status IN ('rejected','canceled') OR (i.id=t.input_id AND t.status IN ('completed','failed','canceled','interrupted'))) AND NOT EXISTS(SELECT FROM manager_chat_intermediate_replies p WHERE p.turn_id=t.id) FOR UPDATE OF i FOR SHARE OF a`, id, group).Scan(&w, &agent, &input, &state, &turn, &name, &allowed, &reason)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil
 	}
@@ -71,9 +86,13 @@ func (s *Store) materializeWebGroupReply(ctx context.Context, id, group string) 
 		return err
 	}
 	if allowed {
-		texts, e := webGroupOutputTexts(ctx, tx, input)
-		if e != nil {
-			return e
+		reason = ""
+		var texts []string
+		if state != "canceled" && turn != "canceled" {
+			texts, err = webGroupOutputTexts(ctx, tx, input)
+			if err != nil {
+				return err
+			}
 		}
 		send := true
 		if turn == "completed" && len(texts) == 0 {
@@ -97,7 +116,10 @@ func (s *Store) materializeWebGroupReply(ctx context.Context, id, group string) 
 			}
 		}
 	}
-	if _, err = tx.ExecContext(ctx, `UPDATE manager_inputs SET web_group_reply_done=true WHERE id=$1`, id); err != nil {
+	if !allowed && (reason == "" || reason == "session_stopped") {
+		reason = "access_revoked"
+	}
+	if _, err = tx.ExecContext(ctx, `UPDATE manager_inputs SET web_group_reply_done=true,web_group_reply_reason=NULLIF($2,'') WHERE id=$1`, id, reason); err != nil {
 		return err
 	}
 	return tx.Commit()

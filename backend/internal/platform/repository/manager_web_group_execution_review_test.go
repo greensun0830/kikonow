@@ -58,7 +58,7 @@ func TestWebGroupHarnessPromptsUseEachTaskActor(t *testing.T) {
 			t.Fatal(err)
 		}
 		turn := reviewStartTurn(t, db, workspace, session, input, id.AssignmentID, id.Generation)
-		path := fmt.Sprintf("/api/internal/v1/sessions/%s/harness-config?engine_id=%s&assignment_id=%s&generation=%d&input_id=%s", session, engine, id.AssignmentID, id.Generation, input)
+		path := fmt.Sprintf("/api/internal/v1/sessions/%s/harness-config?engine_id=%s&assignment_id=%s&generation=%d&input_id=%s&task_cards=1&sub_sessions=1&fixed_chat_catalog=1", session, engine, id.AssignmentID, id.Generation, input)
 		r := httptest.NewRequest(http.MethodGet, path, nil)
 		r.Header.Set("Authorization", "Bearer "+secret)
 		out := httptest.NewRecorder()
@@ -67,10 +67,13 @@ func TestWebGroupHarnessPromptsUseEachTaskActor(t *testing.T) {
 		if err := json.Unmarshal(out.Body.Bytes(), &cfg); err != nil || out.Code != http.StatusOK {
 			t.Fatal(out.Code, out.Body.String(), err)
 		}
+		if cfg.Mode == "chat" && (!cfg.ChatCatalogTaskCards || cfg.CardToken == "") {
+			t.Fatal("Web group cannot see task card tools")
+		}
 		return id, turn, cfg.Configuration.Instruction
 	}
 	d := &manager.Delegation{Manager: m, Store: store, Secret: secret}
-	var sharedChat string
+	var sharedChat, previousTask string
 	for n, actor := range actors {
 		msg, _, err := m.PostWebGroupMessage(ctx, workspace, actor, group, "package-prompt", manager.WebGroupPost{Text: "prepare my report", MentionAgentIDs: []string{employee}})
 		if err != nil {
@@ -105,11 +108,31 @@ func TestWebGroupHarnessPromptsUseEachTaskActor(t *testing.T) {
 		if err != nil || scope.ActorID != actor {
 			t.Fatal("wrong delegation actor", err)
 		}
-		result, err := d.Call(ctx, scope, "create_session", manager.DelegationArgs{Instruction: "Read fixture data"})
+		work := manager.WorkScope{Identity: id, InputID: input}
+		if previousTask != "" {
+			if _, e := store.WorkTool(ctx, work, "get_card", manager.WorkArguments{TaskID: previousTask}); e != nil {
+				t.Fatal(e)
+			}
+			if _, e := d.CallModel(ctx, scope, "start_sub_session", manager.DelegationArgs{TaskID: previousTask, Instruction: "Read fixture data"}); e == nil {
+				t.Fatal("peer adopted another speaker's task")
+			}
+		}
+		raw, e := store.WorkTool(ctx, work, "create_task", manager.WorkArguments{Title: "Group task", Goal: "Read fixture data", RequestKey: "group-card"})
+		if e != nil {
+			t.Fatal(e)
+		}
+		var card struct {
+			ID string `json:"task_id"`
+		}
+		if e = json.Unmarshal(raw.(json.RawMessage), &card); e != nil {
+			t.Fatal(e)
+		}
+		previousTask = card.ID
+		result, err := d.CallModel(ctx, scope, "start_sub_session", manager.DelegationArgs{TaskID: card.ID, Instruction: "Read fixture data"})
 		if err != nil {
 			t.Fatal(err)
 		}
-		task := result.(map[string]any)["session_id"].(string)
+		task := result.(map[string]any)["sub_session_id"].(string)
 		var taskInput string
 		if err = db.QueryRowContext(ctx, `SELECT initial_input_id FROM manager_sessions WHERE id=$1`, task).Scan(&taskInput); err != nil {
 			t.Fatal(err)

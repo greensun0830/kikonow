@@ -152,7 +152,7 @@ func buildDelegationCatalogs() map[chatAudience]*sdk.Server {
 		for _, current := range []bool{false, true} {
 			audience.current, audience.taskCards = current, false
 			catalogs[audience] = sdk.NewServer(&sdk.Implementation{Name: "task_delegation", Version: "1.0.0"}, nil)
-			if audience.channel || !audience.group {
+			if current || audience.channel || !audience.group {
 				audience.taskCards = true
 				catalogs[audience] = sdk.NewServer(&sdk.Implementation{Name: "task_delegation", Version: "1.0.0"}, nil)
 			}

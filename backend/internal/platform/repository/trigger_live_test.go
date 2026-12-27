@@ -270,17 +270,17 @@ func TestTriggerRuntimeLiveModel(t *testing.T) {
 			t.Fatal(err)
 		}
 		err = db.QueryRow(`SELECT n.status,i.source_kind,i.trigger_agent_loop FROM manager_trigger_notifications n JOIN manager_inputs i ON i.notification_id=n.id WHERE n.task_id=$1 AND n.source_input_id=$2`, receipt.TaskID, receipt.InputID).Scan(&status, &kind, &loops)
-		if err == nil {
+		if err == nil && status == "sent" {
 			break
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
-	if err != nil || status != "sent" || kind != "task_result" || loops {
+	if err != nil || status != "sent" || kind != "task_report" || !loops {
 		var facts string
 		if e := db.QueryRow(`SELECT json_build_object('background',s.background_process_count,'active_turn',s.active_turn_id,'block',s.block_reason,'stop',s.stop_revision,'applied',s.applied_stop_revision,'input_status',i.status,'unknown',t.has_unknown_tool_results,'targets',(SELECT count(*) FROM manager_trigger_notification_targets WHERE task_id=s.task_id),'notices',(SELECT json_agg(json_build_object('status',n.status,'context',n.context_status,'error',n.context_error))FROM manager_trigger_notifications n WHERE n.task_id=s.task_id))::text FROM manager_sessions s JOIN manager_inputs i ON i.session_id=s.id LEFT JOIN manager_turns t ON t.id=i.turn_id WHERE i.id=$1`, receipt.InputID).Scan(&facts); e != nil {
 			t.Fatal(e)
 		}
 		t.Fatal("notice not settled", status, kind, loops, err, facts)
 	}
-	t.Log("real local model: signed Hook dedup -> independent trigger TaskSpace -> native write/bash -> terminal Web notice -> task_result false; human usage denied")
+	t.Log("real local model: signed Hook dedup -> independent trigger TaskSpace -> native write/bash -> group task_report -> assistant reply; human usage denied")
 }

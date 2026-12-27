@@ -35,6 +35,7 @@ func (w *Worker) Run(ctx context.Context, a repository.Assignment, wake <-chan s
 	relay := processCompletionRelay{backend: w.Backend, log: w.Log}
 	harnessID := NewID()
 	var current repository.Work
+	var nextRecovery time.Time
 	lastWork := time.Now()
 	defer func() {
 		w.closeSessionResources(ctx, current, client, runner, bridge, warmup)
@@ -83,6 +84,13 @@ func (w *Worker) Run(ctx context.Context, a repository.Assignment, wake <-chan s
 		} else if !w.refreshRunnerState(ctx, &current, runner, &verifiedQuiet, &verifiedSettled, &relay) {
 			wait(ctx, ticker)
 			continue
+		}
+		if releasableBlockReason(current.BlockReason) && !current.ChatGroup && time.Now().After(nextRecovery) {
+			if w.reconcileNative(ctx, current) {
+				nextRecovery = time.Time{}
+				continue // refresh the guarded identity and activity before claiming
+			}
+			nextRecovery = time.Now().Add(30 * time.Second)
 		}
 		if !canAttemptClaim(current) {
 			if w.shouldStopWhileIdle(ctx, current, lastWork, verifiedQuiet, verifiedSettled, wake, &relay) {
@@ -465,7 +473,7 @@ func (w *Worker) execute(ctx context.Context, current repository.Work, turn repo
 	starting := err == nil && (client == nil || !client.Alive() || prior != plan.signature)
 	if starting {
 		var releaseBridge func()
-		client, prior, harness, releaseBridge, err = w.startHarnessForTurn(ctx, current, client, prior, harness, plan, phase, bridge, options, lane, restricted, timings)
+		client, prior, harness, releaseBridge, err = w.startHarnessForTurn(ctx, current, turn.ID, client, prior, harness, plan, phase, bridge, options, lane, restricted, timings)
 		if releaseBridge != nil {
 			defer releaseBridge()
 		}
@@ -614,7 +622,7 @@ func (w *Worker) prepareTurnLaunch(ctx context.Context, current repository.Work,
 	return plan, temporaryDir, err
 }
 
-func (w *Worker) startHarnessForTurn(ctx context.Context, current repository.Work, client harnessClient, prior, harness string, plan turnLaunch, phase *chatToolPhase, bridge *chatToolBridge, options launchOptions, lane groupNativeLane, restricted bool, timings *turnSetupTimings) (harnessClient, string, string, func(), error) {
+func (w *Worker) startHarnessForTurn(ctx context.Context, current repository.Work, turnID string, client harnessClient, prior, harness string, plan turnLaunch, phase *chatToolPhase, bridge *chatToolBridge, options launchOptions, lane groupNativeLane, restricted bool, timings *turnSetupTimings) (harnessClient, string, string, func(), error) {
 	timings.stage = "pi_start"
 	var err error
 	if client != nil {
@@ -654,11 +662,21 @@ func (w *Worker) startHarnessForTurn(ctx context.Context, current repository.Wor
 		return client, prior, harness, releaseBridge, err
 	}
 	prior = plan.signature
-	err = w.commitNativeSession(ctx, current, client, lane, restricted, timings)
+	err = w.commitNativeSession(ctx, current, turnID, client, lane, restricted, timings)
+	if err != nil && !restricted && !lane.isolated {
+		// Never reuse a warm client after an unverified binding, even if the
+		// database was unavailable for the block marker as well.
+		prior = ""
+		if closeErr := client.Close(); closeErr == nil {
+			client = nil
+		} else {
+			err = errors.Join(err, closeErr)
+		}
+	}
 	return client, prior, harness, releaseBridge, err
 }
 
-func (w *Worker) commitNativeSession(ctx context.Context, current repository.Work, client harnessClient, lane groupNativeLane, restricted bool, timings *turnSetupTimings) error {
+func (w *Worker) commitNativeSession(ctx context.Context, current repository.Work, turnID string, client harnessClient, lane groupNativeLane, restricted bool, timings *turnSetupTimings) error {
 	record, recordsNative := client.(nativeSessionRecord)
 	if lane.persistent && recordsNative {
 		at := time.Now()
@@ -672,13 +690,10 @@ func (w *Worker) commitNativeSession(ctx context.Context, current repository.Wor
 		return nil
 	}
 	at := time.Now()
-	err := w.Store.SetNative(ctx, current, client.SessionID())
+	err := w.Store.SetNative(ctx, current, turnID, client.SessionID())
 	timings.nativeCommitMS = time.Since(at).Milliseconds()
 	if err != nil {
-		reason := "native_identity_uncommitted"
-		if e := w.Store.Activity(ctx, current, nil, &reason); e != nil {
-			w.Log.Error("Native identity commit unresolved", "event", "session.native_unresolved", "session_id", current.SessionID)
-		}
+		w.Log.Error("Native identity commit unresolved", "event", "session.native_unresolved", "session_id", current.SessionID, "turn_id", turnID)
 		return err
 	}
 	if recordsNative {

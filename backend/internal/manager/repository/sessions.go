@@ -15,7 +15,7 @@ import (
 )
 
 const sessionBeforeReason = `s.required_actions,COALESCE((SELECT planning_state FROM manager_tasks WHERE id=s.task_id),''),COALESCE((SELECT planning_version FROM manager_tasks WHERE id=s.task_id),0),s.id,s.workspace_id,s.agent_id,COALESCE(s.conversation_id::text,''),s.task_id,COALESCE(s.created_by::text,''),s.mode,s.title,s.lifecycle,s.revision,s.initial_input_id,s.configuration,s.created_at,s.archived_at,s.active_turn_id,s.background_process_count,`
-const sessionAfterReason = `,COALESCE(c.lifecycle,p.lifecycle),a.enabled,a.admission_epoch,s.last_input_seq,s.stop_input_seq,s.stop_revision,s.applied_stop_revision,(SELECT count(*) FROM manager_inputs i WHERE i.session_id=s.id AND i.status='queued'),s.channel_created_by,s.task_space_id,(s.trigger_id IS NULL AND (s.task_space_id IS NULL OR COALESCE((manager_task_space_actor_allowed(s.task_space_id,p.created_by::text,s.agent_id) AND s.task_space_agent_epoch=(SELECT g.admission_epoch FROM manager_task_space_agents g WHERE g.task_space_id=s.task_space_id AND g.agent_id=s.agent_id)),false)))`
+const sessionAfterReason = `,COALESCE(c.lifecycle,p.lifecycle),a.enabled,a.admission_epoch,s.last_input_seq,s.stop_input_seq,s.stop_revision,s.applied_stop_revision,(SELECT count(*) FROM manager_inputs i WHERE i.session_id=s.id AND i.status='queued'),s.mode='chat' AND NOT EXISTS(SELECT FROM manager_inputs q WHERE q.session_id=s.id AND q.status='queued' AND q.trigger_agent_loop),s.channel_created_by,s.task_space_id,(s.trigger_id IS NULL AND (s.task_space_id IS NULL OR COALESCE((manager_task_space_actor_allowed(s.task_space_id,p.created_by::text,s.agent_id) AND s.task_space_agent_epoch=(SELECT g.admission_epoch FROM manager_task_space_agents g WHERE g.task_space_id=s.task_space_id AND g.agent_id=s.agent_id)),false)))`
 const sessionColumns = sessionBeforeReason + `s.block_reason` + sessionAfterReason
 const publicSessionColumns = sessionBeforeReason + publicBlockReason + sessionAfterReason
 const sessionFrom = " FROM manager_sessions s" + sessionJoins
@@ -28,7 +28,7 @@ func scanSession(row scanner) (service.SessionState, error) {
 	var parent string
 	var spaceAllowed bool
 	v := &st.Session
-	err := row.Scan(&actions, &v.PlanningState, &v.PlanningVersion, &v.ID, &v.WorkspaceID, &v.AgentID, &v.ConversationID, &v.TaskID, &v.CreatedBy, &v.Mode, &v.Title, &v.Lifecycle, &v.Revision, &v.InitialInputID, &cfg, &v.CreatedAt, &v.ArchivedAt, &v.Execution.ActiveTurnID, &v.Execution.BackgroundProcessCount, &v.Execution.BlockReason, &parent, &st.AgentEnabled, &st.AdmissionEpoch, &st.LastInputSeq, &st.StopInputSeq, &st.StopRevision, &st.AppliedStopRevision, &v.Execution.QueuedInputCount, &v.ChannelCreatedBy, &v.TaskSpaceID, &spaceAllowed)
+	err := row.Scan(&actions, &v.PlanningState, &v.PlanningVersion, &v.ID, &v.WorkspaceID, &v.AgentID, &v.ConversationID, &v.TaskID, &v.CreatedBy, &v.Mode, &v.Title, &v.Lifecycle, &v.Revision, &v.InitialInputID, &cfg, &v.CreatedAt, &v.ArchivedAt, &v.Execution.ActiveTurnID, &v.Execution.BackgroundProcessCount, &v.Execution.BlockReason, &parent, &st.AgentEnabled, &st.AdmissionEpoch, &st.LastInputSeq, &st.StopInputSeq, &st.StopRevision, &st.AppliedStopRevision, &v.Execution.QueuedInputCount, &st.ContextOnly, &v.ChannelCreatedBy, &v.TaskSpaceID, &spaceAllowed)
 	if err != nil {
 		return st, visibleError(err)
 	}
@@ -50,7 +50,7 @@ func scanSession(row scanner) (service.SessionState, error) {
 		v.Execution.State = "stopping"
 	case v.Execution.ActiveTurnID != nil:
 		v.Execution.State = "running"
-	case v.Execution.QueuedInputCount > 0:
+	case v.Execution.QueuedInputCount > 0 && !st.ContextOnly:
 		v.Execution.State = "queued"
 	}
 	v.AcceptsInput = true
@@ -528,6 +528,10 @@ func (t *sessionTx) SetInitialInput(id string) error {
 	return err
 }
 func (t *sessionTx) InsertInput(v service.Input) (service.Input, error) {
+	return t.insertInput(v, "")
+}
+
+func (t *sessionTx) insertInput(v service.Input, webPrefix string) (service.Input, error) {
 	if v.TriggerAgentLoop == nil {
 		enabled := true
 		v.TriggerAgentLoop = &enabled
@@ -539,13 +543,8 @@ func (t *sessionTx) InsertInput(v service.Input) (service.Input, error) {
 			return v, err
 		}
 	}
-	if _, ok := service.ChannelActorFrom(t.ctx); ok && t.state.Session.Mode == "chat" {
-		if err := flushHumanDMContext(t.ctx, t.tx, t.target.Workspace, t.target.Session, t.target.Conversation); err != nil {
-			return v, err
-		}
-	}
 	var err error
-	v.Text, err = t.channelInputText(v)
+	v.Text, err = t.prepareInputText(v, webPrefix)
 	if err != nil {
 		return v, err
 	}
@@ -567,6 +566,10 @@ func (t *sessionTx) InsertInput(v service.Input) (service.Input, error) {
 		v.SourceKind = "user"
 	}
 	v.PrincipalType = "web"
+	if v.NotificationID != nil {
+		webActor = nil
+		v.PrincipalType = "notification"
+	}
 	if caller, ok := platform.WorkspaceMCPFrom(t.ctx); ok && v.SubmittedBy == caller.ID {
 		v.PrincipalType = "workspace_mcp"
 		v.WorkspaceMCPVersion = &caller.Version
@@ -597,16 +600,17 @@ func (t *sessionTx) InsertInput(v service.Input) (service.Input, error) {
 	if t.delegationInput != nil || t.target.ChatSchedule != nil {
 		delegatedFrom = t.target.SourceInputID
 	}
-	_, err = t.tx.ExecContext(t.ctx, `INSERT INTO manager_inputs(id,workspace_id,session_id,submitted_by,admission_epoch,seq,text,created_at,channel_principal_id,channel_generation,context_state,channel_history_count,delivery_mode,source_kind,report_id,trigger_agent_loop,confirmation_request_id,confirmed,attachments,delegated_from_input_id,workspace_mcp_version) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21)`, v.ID, t.target.Workspace, v.SessionID, webActor, t.state.AdmissionEpoch, v.Seq, v.Text, v.CreatedAt, channelActor, generation, receipt, historyCount, v.DeliveryMode, v.SourceKind, v.ReportID, *v.TriggerAgentLoop, v.ConfirmationRequestID, v.Confirmed, attachments, delegatedFrom, v.WorkspaceMCPVersion)
+	_, err = t.tx.ExecContext(t.ctx, `INSERT INTO manager_inputs(id,workspace_id,session_id,submitted_by,admission_epoch,seq,text,created_at,channel_principal_id,channel_generation,context_state,channel_history_count,delivery_mode,source_kind,report_id,trigger_agent_loop,confirmation_request_id,confirmed,attachments,delegated_from_input_id,workspace_mcp_version,notification_id,web_group_reply_done,web_group_prefix) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$22::uuid IS NOT NULL,NULLIF($23,''))`, v.ID, t.target.Workspace, v.SessionID, webActor, t.state.AdmissionEpoch, v.Seq, v.Text, v.CreatedAt, channelActor, generation, receipt, historyCount, v.DeliveryMode, v.SourceKind, v.ReportID, *v.TriggerAgentLoop, v.ConfirmationRequestID, v.Confirmed, attachments, delegatedFrom, v.WorkspaceMCPVersion, v.NotificationID, webPrefix)
+	v.Text = webPrefix + v.Text
 	if err == nil {
-		err = t.stampWebGroupInput(v.ID)
+		err = t.stampWebGroupInput(v)
 	}
 	if err == nil {
 		err = t.bindCardInput(v)
 	}
 	if err == nil {
 		if a, ok := service.ChannelActorFrom(t.ctx); ok && a.InboxID != "" {
-			err = acceptChannelInput(t.ctx, t.tx, a.InboxID, v, !a.ConfirmationOnly && v.SourceKind == "user" && *v.TriggerAgentLoop)
+			err = acceptChannelInput(t.ctx, t.tx, a, v, !a.ConfirmationOnly && v.SourceKind == "user" && *v.TriggerAgentLoop)
 			if err == nil && a.ConfirmationOnly {
 				_, err = t.tx.ExecContext(t.ctx, `INSERT INTO manager_human_chat_inputs(input_id,inbox_id) VALUES($1,$2)`, v.ID, a.InboxID)
 			}
@@ -633,7 +637,7 @@ func (t *sessionTx) RecordDedup(v service.Dedup) error {
 	return err
 }
 
-const inputColumns = `id,session_id,COALESCE(submitted_by::text,'') AS submitted_by,seq,text,status,turn_id,cancel_reason,rejection_reason,created_at,started_at,finished_at,channel_principal_id,delivery_mode,source_kind,report_id,trigger_agent_loop,trigger_event_id,notification_id,confirmation_request_id,confirmed,attachments,workspace_mcp_version,platform_is_workspace_mcp(NULLIF(submitted_by::text,'')::uuid) AS workspace_mcp_actor`
+const inputColumns = `id,session_id,COALESCE(submitted_by::text,'') AS submitted_by,seq,COALESCE(web_group_prefix,'')||text AS text,status,turn_id,cancel_reason,rejection_reason,created_at,started_at,finished_at,channel_principal_id,delivery_mode,source_kind,report_id,trigger_agent_loop,trigger_event_id,notification_id,confirmation_request_id,confirmed,attachments,workspace_mcp_version,platform_is_workspace_mcp(NULLIF(submitted_by::text,'')::uuid) AS workspace_mcp_actor`
 
 func scanInput(row scanner) (service.Input, error) {
 	var v service.Input
@@ -685,7 +689,7 @@ const queuedInputAdmission = `(manager_execution_epoch_matches(i.id,$2) AND
  (manager_runtime_input_admission_allowed(i.id) OR manager_human_chat_input_allowed(i.id)))`
 
 func (t *sessionTx) RejectUnavailableInputs() ([]service.Input, error) {
-	rows, err := t.tx.QueryContext(t.ctx, `WITH rejected AS (UPDATE manager_inputs i SET status='rejected',rejection_reason=CASE WHEN NOT $3 OR NOT manager_execution_epoch_matches(i.id,$2) THEN 'agent_disabled' ELSE 'access_revoked' END,finished_at=now() WHERE i.session_id=$1 AND i.status='queued' AND (NOT $3 OR NOT `+queuedInputAdmission+`) RETURNING `+inputColumns+`) SELECT `+inputColumns+` FROM rejected ORDER BY seq`, t.target.Session, t.state.AdmissionEpoch, t.state.AgentEnabled)
+	rows, err := t.tx.QueryContext(t.ctx, `WITH rejected AS (UPDATE manager_inputs i SET status='rejected',rejection_reason=CASE WHEN NOT $3 OR NOT manager_execution_epoch_matches(i.id,$2) THEN 'agent_disabled' ELSE 'access_revoked' END,finished_at=now() WHERE i.session_id=$1 AND i.status='queued' AND (NOT $3 OR NOT `+queuedInputAdmission+`) RETURNING i.*) SELECT `+inputColumns+` FROM rejected ORDER BY seq`, t.target.Session, t.state.AdmissionEpoch, t.state.AgentEnabled)
 	if err != nil {
 		return nil, err
 	}

@@ -132,7 +132,7 @@ func webGroupTargets(ctx context.Context, tx *sql.Tx, w, g, a string, r service.
 		if err = rows.Scan(&id, &trigger, &allowed); err != nil {
 			return nil, err
 		}
-		match, e := channelTriggerMatches(trigger, r.Text, mentioned[id])
+		match, e := matchGroupRules(trigger, r.Text, mentioned[id])
 		if e != nil {
 			return nil, e
 		}

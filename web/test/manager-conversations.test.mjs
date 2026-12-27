@@ -16,7 +16,7 @@ class FakeSource {
  constructor(url){this.url=url;this.closed=false;this.listeners=new Map();FakeSource.all.push(this)}
  addEventListener(type,fn){this.listeners.set(type,fn)}
  close(){this.closed=true}
- emit(value,id='cursor-next'){this.listeners.get(value.type)?.({data:JSON.stringify(value),lastEventId:id})}
+ emit(value,id='cursor-'+value.seq){this.listeners.get(value.type)?.({data:JSON.stringify(value),lastEventId:id})}
 }
 globalThis.EventSource=FakeSource;
 const agent={id:'a',name:'测试员工',role:'工程',avatar:'cn-v2-01',enabled:true};
@@ -126,6 +126,7 @@ test('private chat resumes from the last event after repeated temporary failures
  const view = await mount();
  const originalSession = managerApi.session;
  try {
+   t.mock.method(Math, 'random', () => 0);
    t.mock.timers.enable({apis: ['setTimeout']});
    const originalStream = FakeSource.all[0];
    originalStream.emit(event(11), 'last-seen-reply');
@@ -260,7 +261,7 @@ test('main input steers while running and stop is a request, not task completion
 test('transport reconnect resumes from last reliable ID rather than history cursor',async()=>{
  const m=await mount();try{const source=FakeSource.all[0];source.emit(event(11),'last-reliable');source.onerror();await new Promise(r=>setTimeout(r,2150));await pause();assert.equal(source.closed,true);assert.equal(FakeSource.all.length,2);assert.match(FakeSource.all[1].url,/after=last-reliable/);}finally{await m.cleanup()}
 });
-test('invalid stream cursor stops with reload action rather than reconnect loop',async()=>{
+test('invalid stream cursor closes the failed stream before scheduled recovery',async()=>{
  const m=await mount();try{const source=FakeSource.all[0];source.emit({type:'stream.error',code:'invalid_cursor',message:'游标失效'},'');await pause();assert.equal(source.closed,true);assert.match(m.host.textContent,/游标失效/);assert.equal(FakeSource.all.length,1);}finally{await m.cleanup()}
 });
 test('task pagination becomes available after initial empty list grows beyond one page',async()=>{
@@ -275,6 +276,7 @@ test('late conflict lookup never submits input after switching workspace',async(
 test('repeated SSE handshake failures back off when the session remains readable', async t => {
  const view = await mount();
  try {
+   t.mock.method(Math, 'random', () => 0);
    t.mock.timers.enable({apis: ['setTimeout']});
    for (const delay of [2000, 4000, 8000, 16_000, 30_000]) {
      const failed = FakeSource.all.at(-1);
@@ -1272,4 +1274,129 @@ test('chat composers omit Naive UI border overlays while disabled during Enter s
  } finally {
   await first.cleanup();
  }
+});
+
+test('initial history and session failure retry reads only and respect Retry-After', async () => {
+ let history=0, snapshot=0;
+ const view=await mount({override:url=>{
+   if(url.includes('/chat/events?') && !history++) return Response.json({}, {status:503});
+   if(url.endsWith('/sessions/chat') && !snapshot++) return Response.json({}, {status:429, headers:{'Retry-After':'5'}});
+ }});
+ try {
+   assert.equal(FakeSource.all.length,0);
+   await new Promise(r=>setTimeout(r,2500));
+   assert.equal(history,2); assert.equal(snapshot,1);
+   await new Promise(r=>setTimeout(r,5000));
+   assert.equal(FakeSource.all.length,1);
+   assert.equal(snapshot,2);
+   assert.equal(view.calls.filter(c=>c.url.endsWith('/inputs')).length,0);
+   assert.match(view.host.textContent,/最近消息/);
+ } finally {await view.cleanup()}
+});
+test('invalid events rebuild from trusted pages and never publish invalid snapshots',async t=>{
+ let round=0;
+ const view=await mount({override:url=>{
+    if(!url.includes('/chat/events?')) return;
+    if(url.includes('cursor=earlier')) return Response.json({items:[event(10),event(11)],next_cursor:null});
+    round++;
+    return Response.json({items:[event(round===1?10:62,'chat','trusted')],next_cursor:round===2?'earlier':null,resume_cursor:'cursor-'+round});
+ }});
+ try{
+   t.mock.timers.enable({apis:['setTimeout']});
+   const stream=FakeSource.all[0];
+   stream.emit(event(11,'chat','BAD'),'');
+   stream.emit(event(12,'chat','BAD'),'late');
+   await nextTick();
+   assert.doesNotMatch(view.host.textContent,/BAD/);
+   t.mock.timers.tick(2200); await new Promise(setImmediate);
+   assert.match(FakeSource.all.at(-1).url,/after=cursor-2/);
+   assert.ok(view.calls.some(c=>c.url.includes('cursor=earlier')));
+   FakeSource.all.at(-1).emit(event(63,'other','BAD'));
+   t.mock.timers.tick(4200); await new Promise(setImmediate);
+   FakeSource.all.at(-1).emit({type:'stream.error',code:'invalid_cursor'},'');
+   t.mock.timers.tick(8200); await new Promise(setImmediate);
+   assert.equal(FakeSource.all.length,3);
+   assert.match(view.host.textContent,/定期刷新历史/);
+   assert.doesNotMatch(view.host.textContent,/BAD/);
+   t.mock.timers.tick(30100); await new Promise(setImmediate);
+   assert.equal(round,5);
+ } finally { t.mock.timers.reset(); await view.cleanup() }
+});
+
+test('successful input does not wait for a hanging snapshot refresh',async()=>{
+ let submitted=false;
+ const view=await mount({override:(url,init)=>{
+   if(url.endsWith('/inputs')&&init.method==='POST') submitted=true;
+   if(submitted && url.endsWith('/sessions/chat')) return new Promise(()=>{});
+ }});
+ try{
+   const input=document.querySelector('textarea');
+   input.value='new question';input.dispatchEvent(new window.Event('input',{bubbles:true}));await pause();
+   button('发送').click();await pause();
+   assert.equal(input.disabled,false);
+   assert.equal(input.value,'');
+   assert.equal(view.calls.filter(c=>c.url.endsWith('/inputs')&&c.init.method==='POST').length,1);
+ }finally{await view.cleanup()}
+});
+test('late page after malformed JSON cannot publish a stale session',async t=>{
+ const view=await mount();
+ try{
+   t.mock.timers.enable({apis:['setTimeout']});
+   const s=FakeSource.all[0];
+   s.listeners.get('agent.message')({data:'{',lastEventId:'corrupt'});
+   t.mock.timers.tick(2200);await new Promise(setImmediate);
+   const next=FakeSource.all.at(-1);
+   assert.notEqual(next,s);
+   assert.doesNotMatch(next.url,/corrupt/);
+   next.emit({...event(15,'chat','bad sequence'),seq:'-2'},'bad-id');
+   await nextTick();
+   assert.doesNotMatch(view.host.textContent,/bad sequence/);
+   activeWorkspaceId.value='w2';await new Promise(setImmediate);
+   t.mock.timers.tick(5000);await new Promise(setImmediate);
+   assert.ok(FakeSource.all.filter(x=>!x.closed).every(x=>x.url.includes('/w2/')));
+ }finally{t.mock.timers.reset();await view.cleanup()}
+});
+
+test('a new sequence cannot reuse the last reliable cursor or leak a forbidden history',async()=>{
+ const view=await mount();
+ try{
+   const s=FakeSource.all[0];
+   s.emit(event(11,'chat','valid reply'),'trusted');
+   s.emit(event(12,'chat','missing cursor'),'trusted');
+   await pause();
+   assert.equal(s.closed,true);
+   assert.match(view.host.textContent,/valid reply/);
+   assert.doesNotMatch(view.host.textContent,/missing cursor/);
+ }finally{await view.cleanup()}
+});
+test('an explicit stream access error clears the session immediately',async()=>{
+ const view=await mount();
+ try{
+   const s=FakeSource.all[0];
+   s.emit({type:'stream.error',code:'forbidden',message:'不可见'},'');
+   await pause();
+   assert.equal(s.closed,true);
+   assert.doesNotMatch(view.host.textContent,/最近消息/);
+   assert.match(view.host.textContent,/不可见/);
+ }finally{await view.cleanup()}
+});
+
+test('invalid confirmation entries and cursorless history cannot replace trusted events', async t => {
+ let round = 0;
+ const view = await mount({override:url => {
+   if (!url.includes('/chat/events?')) return;
+   round++;
+   return Response.json({items:[event(10,'chat',round === 2 ? 'unsafe history' : 'safe snapshot')],
+     next_cursor:null, resume_cursor:round === 2 ? null : 'resume-' + round});
+ }});
+ try {
+   t.mock.timers.enable({apis:['setTimeout']});
+   FakeSource.all[0].emit({type:'session.requires_action',session_id:'chat',seq:'11',required_actions:[null]},'bad');
+   t.mock.timers.tick(2200); await new Promise(setImmediate);
+   assert.equal(round,2);
+   assert.match(view.host.textContent,/safe snapshot/);
+   assert.doesNotMatch(view.host.textContent,/unsafe history/);
+   t.mock.timers.tick(4200); await new Promise(setImmediate);
+   assert.match(FakeSource.all.at(-1).url,/after=resume-3/);
+ } finally { t.mock.timers.reset(); await view.cleanup(); }
 });

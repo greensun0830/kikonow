@@ -283,7 +283,7 @@ func (w *Worker) configureChatDelegation(out *preparedSession, input string, cfg
 		return // Old delegate tool catalogues are not installed by the current Engine.
 	}
 	if !cfg.ChatCatalogTaskCards && cfg.ChatCatalogGroup && (cfg.ChatCatalogChannel == nil || !*cfg.ChatCatalogChannel) {
-		return // Web group has no remaining delegation MCP tools once schedule/todo/trigger moved to kiko CLI.
+		return // A Web group without task cards has no delegation MCP tools.
 	}
 	headers := chatCatalogHeaders(cfg.ChatDelegationCatalogToken, input)
 	if cfg.DelegationToken != "" {
@@ -305,7 +305,15 @@ func (w *Worker) configureChatDelegation(out *preparedSession, input string, cfg
 		spec.Revision += "+task-detail-enabled"
 	}
 	if cfg.ChatCatalogTaskCards {
-		spec.RequiredTools = []string{"task_card_start_sub_session", "reply_with_files"}
+		spec.Revision += "+deferred-cards-v1"
+		spec.RequiredTools = []string{"task_card_start_sub_session"}
+		// File replies have no Web group delivery path.
+		if !cfg.ChatCatalogGroup || (cfg.ChatCatalogChannel != nil && *cfg.ChatCatalogChannel) {
+			spec.RequiredTools = append(spec.RequiredTools, "reply_with_files")
+		} else {
+			delete(spec.ToolExposure, "reply_with_files")
+			delete(spec.ToolExposure, "send_task_detail_link")
+		}
 		spec.ToolExposure["task_card_start_sub_session"] = "direct"
 	}
 	out.ChatMCP["task_delegation"] = spec
@@ -367,7 +375,7 @@ func (w *Worker) configureCardTools(out *preparedSession, cfg integration.Harnes
 	for _, name := range chatTools {
 		exposure[name] = "direct"
 	}
-	out.ChatMCP["task_cards"] = harness.ChatMCPServer{URL: url, Headers: headers, Exposure: "hidden", ToolExposure: exposure, RequiredTools: append(chatTools, submit, "file_materialize")}
+	out.ChatMCP["task_cards"] = harness.ChatMCPServer{URL: url, Revision: "deferred-cards-v1", Headers: headers, Exposure: "hidden", ToolExposure: exposure, RequiredTools: append(chatTools, submit, "file_materialize")}
 	out.ChatMCP["task_progress"] = harness.ChatMCPServer{URL: w.Backend.URL + "/mcp/task-progress", Headers: map[string]string{"Authorization": "Bearer " + cfg.TaskProgressToken, "X-Kiko-Progress-Input": out.HumanTools.Input}, RequiredTools: []string{"task_card_update_progress"}}
 }
 
@@ -419,7 +427,7 @@ func (w *Worker) configureConversationFiles(out *preparedSession, current reposi
 		return
 	}
 	// When the card lane is present its materializer also resolves input
-	// attachments. Otherwise Web groups and legacy chat use this narrower lane.
+	// attachments. Otherwise older clients use this narrower lane.
 	hasCardLane := (cfg.FixedChatCatalog && cfg.ChatCatalogTaskCards) || (!cfg.FixedChatCatalog && cfg.CardToken != "")
 	if !hasCardLane {
 		name, url := attachmentMCPServer, w.Backend.URL+"/mcp/input-attachments"

@@ -37,6 +37,7 @@ type toolState struct {
 }
 type eventSink interface {
 	Event(context.Context, repository.Work, repository.Turn, string, map[string]any) error
+	ChannelFinal(context.Context, repository.Work, repository.Turn, map[string]any, []repository.ChannelParagraph) error
 }
 
 type eventWriter struct {
@@ -52,7 +53,7 @@ type eventWriter struct {
 	tools                 map[string]*toolState
 	err                   error
 	answer                string
-	intermediate          map[string]struct{}
+	intermediate          map[string]string
 	allowNativeCommentary bool
 }
 
@@ -297,9 +298,20 @@ func (e *eventWriter) flushMessage(status string, intermediate bool) {
 	if intermediate {
 		kind = "chat_intermediate"
 	}
+	var final []repository.ChannelParagraph
+	if !intermediate && status == "completed" && e.turn.Input.ChannelPrincipalID != nil && len(e.intermediate) > 0 {
+		for _, p := range strings.Split(strings.ReplaceAll(text, "\r\n", "\n"), "\n\n") {
+			if key := normalizedReplyText(p); key != "" {
+				final = append(final, repository.ChannelParagraph{Text: p, Intermediate: e.intermediate[key]})
+			}
+		}
+	}
 	if intermediate || status == "completed" && len(e.intermediate) > 0 {
 		text = uniqueReplyParagraphs(text, e.intermediate)
 		if text == "" {
+			if len(final) > 0 {
+				e.err = e.store.ChannelFinal(e.ctx, e.work, e.turn, nil, final)
+			}
 			return
 		}
 	}
@@ -312,6 +324,10 @@ func (e *eventWriter) flushMessage(status string, intermediate bool) {
 	} else {
 		e.answer = text
 	}
+	if len(final) > 0 {
+		e.err = e.store.ChannelFinal(e.ctx, e.work, e.turn, fields, final)
+		return
+	}
 	e.err = e.store.Event(e.ctx, e.work, e.turn, "agent.message", fields)
 	if intermediate && fields["source_kind"] == nil {
 		e.answer = text
@@ -320,17 +336,17 @@ func (e *eventWriter) flushMessage(status string, intermediate bool) {
 	// early replies; retaining normal history is not a publication receipt.
 	if e.err == nil && fields["source_kind"] == "chat_intermediate" {
 		if e.intermediate == nil {
-			e.intermediate = make(map[string]struct{})
+			e.intermediate = make(map[string]string)
 		}
 		for _, p := range strings.Split(text, "\n\n") {
-			e.intermediate[normalizedReplyText(p)] = struct{}{}
+			e.intermediate[normalizedReplyText(p)], _ = fields["message_id"].(string)
 		}
 	}
 }
 
 func normalizedReplyText(v string) string { return strings.Join(strings.Fields(v), " ") }
 
-func uniqueReplyParagraphs(text string, seen map[string]struct{}) string {
+func uniqueReplyParagraphs(text string, seen map[string]string) string {
 	parts := strings.Split(strings.ReplaceAll(text, "\r\n", "\n"), "\n\n")
 	out := parts[:0]
 	for _, p := range parts {

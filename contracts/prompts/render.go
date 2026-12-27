@@ -107,11 +107,11 @@ func TaskTodoStarted() string {
 }
 
 type KikoCLIScopes struct {
-	Schedule, Todo, TriggerResult bool
-	EmployeeSelf, EmployeeFull    bool
-	GroupHistory, SpaceHistory    bool
-	Image, ImageEdit, Video       bool
-	XhsComment, XhsNote           bool
+	Schedule                   bool
+	EmployeeSelf, EmployeeFull bool
+	GroupHistory, SpaceHistory bool
+	Image, ImageEdit, Video    bool
+	XhsComment, XhsNote        bool
 }
 
 func KikoCLI(scopes KikoCLIScopes) string {

@@ -64,6 +64,23 @@ func prepareSession(directory, id string) (sessionRecord, error) {
 	return sessionRecord{File: path}, nil
 }
 func adoptSession(directory string) (sessionRecord, error) {
+	return inspectSession(directory, true)
+}
+
+// VerifiedSessionID checks the named record and the complete native journal
+// without launching Pi, creating a session, or repairing a partial tail.
+func VerifiedSessionID(directory string) (string, error) {
+	record, err := inspectSession(directory, false)
+	if err != nil {
+		return "", err
+	}
+	if record.ID == "" {
+		return "", errors.New("missing native session binding")
+	}
+	return record.ID, nil
+}
+
+func inspectSession(directory string, repair bool) (sessionRecord, error) {
 	data, err := os.ReadFile(filepath.Join(directory, "session.json"))
 	var record sessionRecord
 	if err != nil {
@@ -76,7 +93,7 @@ func adoptSession(directory string) (sessionRecord, error) {
 	if err != nil {
 		return record, err
 	}
-	nativeID, cwd, err := historyMetadata(path)
+	nativeID, cwd, err := inspectHistory(path, repair)
 	if err != nil {
 		return record, err
 	}
@@ -215,6 +232,9 @@ func historyIdentity(path string) (string, error) {
 }
 
 func historyMetadata(path string) (string, string, error) {
+	return inspectHistory(path, true)
+}
+func inspectHistory(path string, repair bool) (string, string, error) {
 	f, err := os.Open(path)
 	if err != nil {
 		return "", "", err
@@ -236,7 +256,7 @@ func historyMetadata(path string) (string, string, error) {
 				// Only truncate an incomplete non-newline-terminated tail left by a
 				// crash mid-write; a complete newline-terminated corrupted line must
 				// fail without mutating the file.
-				if errors.Is(readErr, io.EOF) && !bytes.HasSuffix(line, []byte("\n")) && id != "" {
+				if repair && errors.Is(readErr, io.EOF) && !bytes.HasSuffix(line, []byte("\n")) && id != "" {
 					_ = f.Close() //nolint:errcheck // Closing before truncating partial tail.
 					if os.Truncate(path, validOffset) == nil {
 						return id, cwd, nil

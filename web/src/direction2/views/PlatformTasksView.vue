@@ -14,7 +14,7 @@ import { taskApi, type TaskRecord, type TaskFilters } from '../api/tasks';
 import TaskDetailPanel from '../components/TaskDetailPanel.vue';
 import D2EmployeeAvatar from '../components/D2EmployeeAvatar.vue';
 import { copyText } from '../utils/clipboard';
-import { sessionStatus, taskCardState, taskOriginLabel } from '../utils/session-presentation';
+import { sessionStatus, taskCardState, taskDisplayTitle, taskOriginLabel } from '../utils/session-presentation';
 import { formatDateTime, t } from '../i18n';
 const props = defineProps<{
   canTrace?: boolean;
@@ -34,6 +34,7 @@ const { agents, agentError, loadAgents } = useTaskEmployees(activeWorkspaceId);
 const q = ref(''),
   employee = ref(props.selectedEmployeeId || ''),
   state = ref(''),
+  relation = ref(''),
   result = ref(''),
   lifecycle = ref('');
 const tasks = ref<TaskRecord[]>([]),
@@ -55,14 +56,15 @@ const filters = computed<TaskFilters>(() => ({
   cards_only: 'true',
   q: q.value.trim(),
   agent_id: employee.value,
-  execution_state: state.value,
+  business_state: state.value,
+  relation: relation.value,
   latest_turn_status: result.value,
   lifecycle: lifecycle.value,
 }));
 const stateOptions = computed(() => [
   { label: t('tasks.list.filter.allStates'), value: '' },
-  ...['queued', 'running', 'stopping', 'blocked', 'idle'].map((s) => ({
-    label: s === 'idle' ? t('tasks.shared.noActiveTurn') : sessionStatus(s),
+  ...(['planned', 'working', 'confirmation', 'review', 'blocked', 'stopping', 'completed', 'canceled'] as const).map((s) => ({
+    label: t(`tasks.business.${s}`),
     value: s,
   })),
 ]);
@@ -143,7 +145,7 @@ function close() {
 function visibility() {
   if (!document.hidden) void load(true);
 }
-watch([employee, state, result, lifecycle], restart);
+watch([employee, state, relation, result, lifecycle], restart);
 watch(q, () => {
   if (debounce) clearTimeout(debounce);
   debounce = setTimeout(restart, 300);
@@ -181,6 +183,12 @@ onUnmounted(() => {
 });
 defineExpose({ refresh: load });
 function taskStatusTone(task: TaskRecord) {
+  switch (task.card?.business_state) {
+    case 'completed': return 'success';
+    case 'blocked': case 'confirmation': case 'review': return 'warning';
+    case 'working': case 'stopping': return 'info';
+    case 'planned': case 'canceled': return 'neutral';
+  }
   const execution = task.execution;
   if (task.planning_state === 'planned' || task.planning_state === 'canceled') return 'neutral';
   if (execution.state === 'blocked' || execution.required_actions?.length) return 'warning';
@@ -235,6 +243,17 @@ async function copyTaskId(id: string) {
         </button>
       </div>
       <div class="filter-right">
+        <NSelect
+          v-model:value="relation"
+          size="small"
+          class="task-filter-select"
+          :aria-label="t('tasks.audience.relation')"
+          :options="[
+            { label: t('tasks.audience.all'), value: '' },
+            { label: t('tasks.audience.created'), value: 'created' },
+            { label: t('tasks.audience.following'), value: 'following' },
+          ]"
+        />
         <NInput
           v-model:value="q"
           clearable
@@ -304,12 +323,13 @@ async function copyTaskId(id: string) {
                   aria-hidden="true"
                 />
                 <button class="task-title" @click.stop="open(task.task_id)">
-                  {{ task.title || t('tasks.shared.untitledTask') }}
+                  {{ taskDisplayTitle(task) }}
                 </button>
                 <span v-if="task.lifecycle === 'archived'" class="lifecycle-chip"
                   >{{ t('common.state.archived') }}</span
                 >
               </div>
+              <div v-if="task.reported_progress?.summary" class="task-summary">{{ task.reported_progress.summary }}</div>
               <div class="task-sub-meta">
                 <button
                   type="button"
@@ -323,7 +343,9 @@ async function copyTaskId(id: string) {
                       : '#' + task.task_id.slice(0, 8)
                   }}
                 </button>
-                <span>{{ sessionStatus(task.lifecycle) }}</span>
+                <span v-if="task.card?.creator">{{ t('tasks.audience.creator') }} {{ task.card.creator }}</span>
+                <span v-if="task.card?.confirmer">{{ t('tasks.audience.confirmer') }} {{ task.card.confirmer }}</span>
+                <span v-if="task.card?.shared_only">{{ t('tasks.audience.readOnly') }}</span>
               </div>
             </td>
             <td>
@@ -334,7 +356,7 @@ async function copyTaskId(id: string) {
                   taskCardState(task).label
                 }}</span
               >
-              <small class="stage-subline">
+              <small v-if="!task.card?.shared_only" class="stage-subline">
                 {{
                   t('tasks.shared.latestStatus', {
                     status: task.latest_turn
@@ -624,9 +646,10 @@ async function copyTaskId(id: string) {
   background: var(--id-bg-hover);
   border-color: var(--id-border-strong);
 }
-.tasks-filter-bar {
+.filter-left, .filter-right, .tasks-filter-bar {
   flex-wrap: wrap;
 }
+.task-summary { max-width: 36ch; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 12px; color: var(--id-text-secondary); }
 .task-row-clickable {
   cursor: pointer;
 }

@@ -76,7 +76,7 @@ func (s *Store) PlannedTaskCommand(ctx context.Context, scope service.Delegation
 func readPlannedTask(ctx context.Context, tx *sql.Tx, task string) (service.PlannedTask, error) {
 	var v service.PlannedTask
 	var raw []byte
-	err := tx.QueryRowContext(ctx, `SELECT k.id,s.id,k.planning_state,k.planning_version,COALESCE(k.planned_instruction,''),s.initial_input_id,s.lifecycle,k.planned_attachments FROM manager_tasks k JOIN manager_sessions s ON s.task_id=k.id AND s.card_released_at IS NULL WHERE k.id=$1`, task).Scan(&v.TaskID, &v.SessionID, &v.State, &v.Version, &v.Instruction, &v.InitialInputID, &v.Lifecycle, &raw)
+	err := tx.QueryRowContext(ctx, `SELECT k.id,s.id,k.planning_state,k.planning_version,COALESCE(k.planned_instruction,''),s.initial_input_id,s.lifecycle,k.planned_attachments,COALESCE(k.card_title,'') FROM manager_tasks k JOIN manager_sessions s ON s.task_id=k.id AND s.card_released_at IS NULL WHERE k.id=$1`, task).Scan(&v.TaskID, &v.SessionID, &v.State, &v.Version, &v.Instruction, &v.InitialInputID, &v.Lifecycle, &raw, &v.Title)
 	if err == nil {
 		err = json.Unmarshal(raw, &v.Attachments)
 	}
@@ -93,17 +93,29 @@ func (t *sessionTx) createPlanned(scope service.DelegationScope, q service.Plann
 	if err := t.InsertTask(task, &scope.Identity.SessionID); err != nil {
 		return err
 	}
+	if err := t.syncPlannedCard(task, q.Title, q.Instruction, "planned"); err != nil {
+		return err
+	}
+	if err := initializeCardAudience(t.ctx, t.tx, task); err != nil {
+		return err
+	}
+	return t.reservePlannedSession(scope, task, q.Title, q.Instruction, files)
+}
+
+// Reserve the worker in the card transaction. Only an explicit start may
+// resolve its model configuration or enqueue the first input.
+func (t *sessionTx) reservePlannedSession(scope service.DelegationScope, task string, title *string, brief string, files []service.Attachment) error {
+	if files == nil {
+		files = []service.Attachment{}
+	}
 	attachments, err := json.Marshal(files)
 	if err != nil {
 		return err
 	}
-	if _, err = t.tx.ExecContext(t.ctx, `UPDATE manager_tasks SET planning_state='planned',planned_instruction=$2,planned_attachments=$3 WHERE id=$1`, task, q.Instruction, attachments); err != nil {
+	if _, err = t.tx.ExecContext(t.ctx, `UPDATE manager_tasks SET planning_state='planned',planned_instruction=$2,planned_attachments=$3 WHERE id=$1`, task, brief, attachments); err != nil {
 		return err
 	}
-	if err = t.syncPlannedCard(task, q.Title, q.Instruction, "planned"); err != nil {
-		return err
-	}
-	return t.InsertSession(service.Session{ID: service.NewID(), WorkspaceID: scope.WorkspaceID, AgentID: scope.AgentID, ConversationID: scope.ConversationID, TaskID: &task, CreatedBy: scope.ActorID, Mode: "task", Title: q.Title, Lifecycle: "active", Revision: 1, CreatedAt: time.Now().UTC()})
+	return t.InsertSession(service.Session{ID: service.NewID(), WorkspaceID: scope.WorkspaceID, AgentID: scope.AgentID, ConversationID: scope.ConversationID, TaskID: &task, CreatedBy: scope.ActorID, Mode: "task", Title: title, Lifecycle: "active", Revision: 1, CreatedAt: time.Now().UTC()})
 }
 
 // A planned Task already reserves its stable placement but has no execution
@@ -217,7 +229,10 @@ func (t *sessionTx) mutatePlanned(scope service.DelegationScope, q service.Plann
 	if err = t.Event("user.message", &input.ID, nil, service.InputFields(input)); err != nil {
 		return err
 	}
-	return t.Event("input.updated", &input.ID, nil, service.InputFields(input))
+	if err = t.Event("input.updated", &input.ID, nil, service.InputFields(input)); err != nil {
+		return err
+	}
+	return cardVersion(t.ctx, t.tx, cardBinding{ID: v.TaskID})
 }
 
 func (s *Store) PlannedTaskRead(ctx context.Context, scope service.DelegationScope, id string) (service.PlannedTask, error) {

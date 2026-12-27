@@ -14,6 +14,8 @@ func (s *Server) taskRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET "+base+"/{task_id}/artifacts/{artifact_id}/content", s.wrap("getTaskArtifactContent", s.taskArtifact))
 	mux.HandleFunc("GET "+base, s.wrap("listTasks", s.listTasks))
 	mux.HandleFunc("GET "+base+"/{task_id}", s.wrap("getTask", s.getTask))
+	mux.HandleFunc("GET "+base+"/{task_id}/followers", s.wrap("listTaskCardFollowerCandidates", s.cardCandidates))
+	mux.HandleFunc("POST "+base+"/{task_id}/followers", s.wrap("changeTaskCardFollower", s.changeCardFollower))
 	mux.HandleFunc("GET "+base+"/{task_id}/comments", s.wrap("listWebCardComments", s.listWebCardComments))
 	mux.HandleFunc("POST "+base+"/{task_id}/comments", s.wrap("addWebCardComment", s.addWebCardComment))
 	mux.HandleFunc("GET "+base+"/{task_id}/reports", s.wrap("listTaskReports", s.listTaskReports))
@@ -50,7 +52,7 @@ func taskQuery(r *http.Request, allowed ...string) error {
 	return nil
 }
 func (s *Server) listTasks(r *http.Request, a string) (any, int, error) {
-	if err := taskQuery(r, "q", "agent_id", "conversation_id", "task_space_id", "work_item_id", "include_counts", "cards_only", "execution_state", "latest_turn_status", "lifecycle", "cursor", "limit"); err != nil {
+	if err := taskQuery(r, "q", "agent_id", "conversation_id", "task_space_id", "work_item_id", "include_counts", "cards_only", "relation", "business_state", "execution_state", "latest_turn_status", "lifecycle", "cursor", "limit"); err != nil {
 		return nil, 400, err
 	}
 	n, err := limit(r)
@@ -66,7 +68,7 @@ func (s *Server) listTasks(r *http.Request, a string) (any, int, error) {
 	if cardsOnly != "" && cardsOnly != "true" && cardsOnly != "false" {
 		return nil, 400, service.Fail("invalid_argument", 400, "cards_only 应为 true 或 false")
 	}
-	v, err := s.Service.ListTasks(r.Context(), workspace(r), a, q.Get("cursor"), service.TaskFilter{CardsOnly: cardsOnly == "true", WorkItem: q.Get("work_item_id"), IncludeCounts: counts, TaskSpace: q.Get("task_space_id"), Q: q.Get("q"), Agent: q.Get("agent_id"), Conversation: q.Get("conversation_id"), ExecutionState: q.Get("execution_state"), LatestTurnStatus: q.Get("latest_turn_status"), Lifecycle: q.Get("lifecycle"), Limit: n})
+	v, err := s.Service.ListTasks(r.Context(), workspace(r), a, q.Get("cursor"), service.TaskFilter{Relation: q.Get("relation"), BusinessState: q.Get("business_state"), CardsOnly: cardsOnly == "true", WorkItem: q.Get("work_item_id"), IncludeCounts: counts, TaskSpace: q.Get("task_space_id"), Q: q.Get("q"), Agent: q.Get("agent_id"), Conversation: q.Get("conversation_id"), ExecutionState: q.Get("execution_state"), LatestTurnStatus: q.Get("latest_turn_status"), Lifecycle: q.Get("lifecycle"), Limit: n})
 	if err == nil && s.Logger != nil {
 		count := 0
 		for _, item := range v.Items {
@@ -160,4 +162,23 @@ func (s *Server) addWebCardComment(r *http.Request, actor string) (any, int, err
 	}
 	out, err := s.Service.AddWebCardComment(r.Context(), workspace(r), actor, r.PathValue("task_id"), r.Header.Get("Idempotency-Key"), v.Text, edition)
 	return out, 200, err
+}
+
+func (s *Server) cardCandidates(r *http.Request, actor string) (any, int, error) {
+	if err := taskQuery(r, "q"); err != nil {
+		return nil, 400, err
+	}
+	items, err := s.Service.CardCandidates(r.Context(), workspace(r), actor, r.PathValue("task_id"), r.URL.Query().Get("q"))
+	return map[string]any{"items": items}, 200, err
+}
+func (s *Server) changeCardFollower(r *http.Request, actor string) (any, int, error) {
+	if err := taskQuery(r); err != nil {
+		return nil, 400, err
+	}
+	var v service.CardFollowerChange
+	if err := decode(r, &v); err != nil {
+		return nil, 400, err
+	}
+	err := s.Service.ChangeCardFollower(r.Context(), workspace(r), actor, r.PathValue("task_id"), v)
+	return map[string]bool{"updated": err == nil}, 200, err
 }

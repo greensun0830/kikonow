@@ -194,6 +194,11 @@ func (s *Server) logHarnessConfigTimings(ctx context.Context, inputID, sessionID
 }
 
 func (s *Server) resolveHarnessModel(ctx context.Context, actor string, v *service.HarnessConfig) (int, error) {
+	// A trigger report has no human speaker. Only the running report can
+	// request the model configured for this chat. Do not grant tool access.
+	if v.Mode == "chat" && v.ReportOnly && actor == "" {
+		ctx = platform.WithAdmittedChatInput(ctx, v.InputID)
+	}
 	if s.ResolveModelKey == nil {
 		return 503, service.Fail("configuration_unusable", 503, "模型配置未接入")
 	}
@@ -341,7 +346,7 @@ func (s *Server) signChatCredentials(v *service.HarnessConfig, input string, id 
 		}
 	}
 	grant := service.ChatToolCatalogGrant{Identity: id, InputID: input, Family: service.ChatToolCatalogDelegation, Channel: v.ChatCatalogChannel, Group: v.ChatCatalogGroup, Fixed: v.FixedChatCatalog, Detail: v.TaskDetailCardEnabled}
-	v.ChatCatalogTaskCards = v.FixedChatCatalog && (v.ChatCatalogChannel || !v.ChatCatalogGroup)
+	v.ChatCatalogTaskCards = v.FixedChatCatalog
 	grant.TaskCards = v.ChatCatalogTaskCards
 	grant.CanStartSubSession = grant.TaskCards && v.SubSessions && v.CardToken != "" && !v.ConfirmationOnly && !v.ReportOnly
 	v.ChatDelegationCatalogToken, err = service.SignChatToolCatalog(s.EngineToken, grant)

@@ -87,10 +87,12 @@ func (s *Store) acceptTriggerTx(ctx context.Context, tx *sql.Tx, b service.Trigg
 		return out, service.Fail("trigger_target_forbidden", 403, "触发目标或动作不可用")
 	}
 	eid := service.NewID()
+	notice := snapshotTriggerEventNotice(b, q)
+	notice.TriggerName = noticeField(b.Name, 100)
 	payload, err := json.Marshal(struct {
 		service.TriggerCommand
 		Notice triggerEventNotice `json:"notification_context"`
-	}{q.Command, snapshotTriggerEventNotice(b, q)})
+	}{q.Command, notice})
 	if err != nil {
 		return out, err
 	}
@@ -250,7 +252,7 @@ func (s *Store) updateTriggerTask(ctx context.Context, tx *sql.Tx, b service.Tri
 	return out, t.SnapshotEvent()
 }
 func appendTriggerInput(t *sessionTx, eid, text string) (string, error) {
-	if t.state.Session.Execution.QueuedInputCount >= 100 {
+	if t.state.TriggerQueueFull() {
 		return "", service.Fail("session_queue_full", 429, "待执行输入达到上限")
 	}
 	id := service.NewID()

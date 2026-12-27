@@ -1,5 +1,5 @@
 {
-  "description": "停止整张任务卡及其当前经办执行，不关闭主对话。只有用户明确取消任务时才调用；stopping 不代表已停稳。",
+  "description": "停止整张任务卡及其当前经办执行，不关闭主对话。仅当创建人明确取消该任务时调用，未启动待办直接取消；stopping 不代表已停稳。",
   "source": {
     "registration": "backend/internal/manager/mcp/workitems/http.go",
     "implementation": "backend/internal/manager/repository/work_items.go"
@@ -15,6 +15,11 @@
         "type": "string",
         "format": "uuid",
         "description": "要停止的任务卡 UUID。"
+      },
+      "expected_version": {
+        "type": "string",
+        "pattern": "^[1-9][0-9]*$",
+        "description": "仅操作未启动待办时传最新 planning_version，防止误操作已变更或已启动的任务。"
       }
     }
   }

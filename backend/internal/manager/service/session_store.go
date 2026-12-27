@@ -24,7 +24,20 @@ type DelegatedFiles struct {
 	IDs, Paths        []string
 	SourceFilesUnused bool
 }
+
+const InputQueueLimit = 100
+
+// Passive chat context can only be consumed together with a trigger.
+const ChatContextLimit = InputQueueLimit - 1
+
+// Under the session lock allow one trigger even for old or returned
+// context that already occupies the entire queue. Never bypass task limits.
+func (st SessionState) TriggerQueueFull() bool {
+	return st.Session.Execution.QueuedInputCount >= InputQueueLimit && (st.Session.Mode != "chat" || !st.ContextOnly)
+}
+
 type SessionState struct {
+	ContextOnly                                                   bool
 	OwnerLifecycle                                                string
 	AgentID                                                       string
 	TaskSpaceID                                                   *string

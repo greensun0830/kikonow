@@ -91,6 +91,7 @@ type TaskResultPreview struct {
 	Truncated bool   `json:"truncated"`
 }
 type TaskFilter struct {
+	Relation, BusinessState                                                       string
 	WorkItem                                                                      string
 	IncludeCounts, CardsOnly                                                      bool
 	TaskSpace                                                                     string
@@ -156,6 +157,9 @@ func (s *Service) ListTasks(ctx context.Context, w, actor, raw string, f TaskFil
 		return out, err
 	}
 	f.Q = strings.TrimSpace(f.Q)
+	if (!f.CardsOnly && (f.Relation != "" || f.BusinessState != "")) || !slices.Contains([]string{"", "created", "following"}, f.Relation) || !slices.Contains([]string{"", "planned", "working", "review", "confirmation", "stopping", "blocked", "completed", "canceled"}, f.BusinessState) {
+		return out, Fail("invalid_argument", 400, "任务卡关系或业务状态无效")
+	}
 	if f.WorkItem != "" && !ValidID(f.WorkItem) || f.TaskSpace != "" && !ValidID(f.TaskSpace) || utf8.RuneCountInString(f.Q) > 200 || (f.Agent != "" && !ValidID(f.Agent)) || (f.Conversation != "" && !ValidID(f.Conversation)) || !slices.Contains([]string{"", "idle", "queued", "running", "stopping", "blocked"}, f.ExecutionState) || !slices.Contains([]string{"", "running", "stopping", "completed", "failed", "canceled", "interrupted"}, f.LatestTurnStatus) || !slices.Contains([]string{"", "active", "archived"}, f.Lifecycle) {
 		return out, Fail("invalid_argument", 400, "任务筛选参数无效")
 	}
@@ -164,7 +168,7 @@ func (s *Service) ListTasks(ctx context.Context, w, actor, raw string, f TaskFil
 		parts = append(parts, f.WorkItem)
 	}
 	if f.CardsOnly {
-		parts = append(parts, "cards-only")
+		parts = append(parts, "cards-only", f.Relation, f.BusinessState)
 	}
 	encoded, err := json.Marshal(parts)
 	if err != nil {

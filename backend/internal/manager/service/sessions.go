@@ -249,7 +249,7 @@ func (s *Service) appendInputMode(ctx context.Context, tx SessionTx, actor, text
 			}
 		}
 	}
-	if st.Session.Execution.QueuedInputCount >= 100 {
+	if st.TriggerQueueFull() {
 		return Input{}, Fail("session_queue_full", 429, "待执行输入已达到上限")
 	}
 	attachments, err := s.resolveInputAttachments(ctx, st.Conversation, actor, paths)

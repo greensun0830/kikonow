@@ -7,12 +7,15 @@ import (
 )
 
 func TestHumanRevisionPreservesGateAfterCorrection(t *testing.T) {
-	t.Run("legacy backend correction keeps approval gate", func(t *testing.T) { testHumanContinuation(t, "revise", false) })
-	t.Run("approval resumes with frozen scope", func(t *testing.T) { testHumanContinuation(t, "approve", false) })
-	t.Run("changed scope prevents resume", func(t *testing.T) { testHumanContinuation(t, "approve", true) })
+	t.Run("legacy backend correction keeps approval gate", func(t *testing.T) { testHumanContinuation(t, "revise", "") })
+	t.Run("approval resumes with frozen scope", func(t *testing.T) { testHumanContinuation(t, "approve", "") })
+	t.Run("changed scope prevents resume", func(t *testing.T) { testHumanContinuation(t, "approve", "configuration") })
+	for _, scope := range []string{"missing card", "stale edition"} {
+		t.Run(scope, func(t *testing.T) { testHumanContinuation(t, "approve", scope) })
+	}
 }
 
-func testHumanContinuation(t *testing.T, decision string, changeScope bool) {
+func testHumanContinuation(t *testing.T, decision string, changeScope string) {
 	t.Helper()
 	db, store, work := triggerFixture(t)
 	ctx := context.Background()
@@ -28,6 +31,18 @@ func testHumanContinuation(t *testing.T, decision string, changeScope bool) {
 		request, work.WorkspaceID, work.AgentID, work.SessionID, originalTurn, original, fixtureID(2))
 	claimExec(t, db, `INSERT INTO manager_inputs(id,workspace_id,session_id,submitted_by,admission_epoch,seq,text,source_kind,delivery_mode,human_request_id)
  VALUES($1,$2,$3,$4,1,3,'修订','human_confirmation','queue',$5)`, resume, work.WorkspaceID, work.SessionID, fixtureID(2), request)
+	if changeScope != "missing card" {
+		card := fixtureID(47)
+		claimExec(t, db, `INSERT INTO manager_tasks(id,workspace_id,conversation_id,source_chat_session_id,source_chat_input_id,agent_id,card_title,planning_state)
+ VALUES($1,$2,$3,$4,$5,$6,'release','started')`, card, work.WorkspaceID, work.ConversationID, work.SessionID, original, work.AgentID)
+		claimExec(t, db, `INSERT INTO manager_task_card_editions(task_id,edition,requirements) VALUES($1,1,'发布 A')`, card)
+		claimExec(t, db, `UPDATE manager_human_requests SET card_task_id=$2,card_edition=1 WHERE id=$1`, request, card)
+		claimExec(t, db, `UPDATE manager_inputs SET focus_task_id=$2 WHERE id=$1`, resume, card)
+		claimExec(t, db, `INSERT INTO manager_task_card_inputs(input_id,task_id,edition) VALUES($1,$2,1)`, resume, card)
+		if changeScope == "stale edition" {
+			claimExec(t, db, `UPDATE manager_tasks SET card_edition=2 WHERE id=$1`, card)
+		}
+	}
 	state := "approved"
 	if decision == "revise" {
 		state = "revised"
@@ -37,8 +52,10 @@ func testHumanContinuation(t *testing.T, decision string, changeScope bool) {
 	claimExec(t, db, `UPDATE manager_sessions SET last_turn_no=1,required_actions=jsonb_build_array(jsonb_build_object('type','human_confirmation','request_id',$2::text,'turn_id',$3::text,'message','等待确认')) WHERE id=$1`, work.SessionID, request, originalTurn)
 	claimExec(t, db, `UPDATE manager_human_requests r SET continuation_context=manager_human_continuation_context(r,s,
  CASE WHEN $2::text='approved' THEN r.answer END) FROM manager_sessions s WHERE r.id=$1 AND s.id=r.session_id`, request, state)
-	if changeScope {
+	if changeScope == "configuration" {
 		claimExec(t, db, `UPDATE manager_sessions SET configuration=configuration||'{"changed":true}' WHERE id=$1`, work.SessionID)
+	}
+	if changeScope != "" {
 		turn, err := store.Claim(ctx, work, fixtureID(45))
 		if err != nil || turn != nil {
 			t.Fatalf("changed scope started a turn: %+v (%v)", turn, err)

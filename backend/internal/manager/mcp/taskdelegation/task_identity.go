@@ -158,18 +158,12 @@ func usesUserRequirements(name string) bool {
 }
 
 func legacyTaskSelector(name string) bool {
-	if op, ok := taskCardOperations[name]; ok {
-		switch op {
-		case "start_todo", "cancel_todo", "supplement_todo":
-			return true
-		}
-	}
 	selector, ok := strings.CutPrefix(name, "task_delegation_")
 	if !ok {
 		return false
 	}
 	switch selector {
-	case "get_session", "supplement_task", "stop_session", "start_todo", "cancel_todo", "supplement_todo":
+	case "get_session", "supplement_task", "stop_session":
 		return true
 	default:
 		return false

@@ -100,6 +100,22 @@ Hub claim 取得短租约，authorize 在外部发送前重新检查当前绑定
 
 状态 `pending → leased → sending → sent`；发送前租约丢失可重新领取，发送中租约过期转 unknown。只在明确未发送且可重试时 retry，最多 5 次；超时/结果不明不得盲重发。提供方稳定 UUID 去重不能被误称为永久 exactly-once。回执只证明提供方受理，不证明用户已读。权限撤销则取消投递，不能改收件人逃避失败。
 
+### 主对话投递恢复（迁移 182）
+
+- Hub 缺少当前绑定或连接时，在授权前调用内部 `POST /api/internal/v1/channel-deliveries/{id}/release`，请求体仅含 `lease_token`。按内部令牌鉴权。成功返回 `{"accepted":true}` 表示处理了归还请求。只有当前有效的 leased 记录会退回 pending，重复请求或旧租约不改变状态。归还后等待 5 秒再领取，领取响应丢失仍由租约过期处理。相同目的地的后续记录不能越过退避中的队首。
+- `attempts` 保留累计领取数。授权前的连续等待从首次领取起计时，文本 4 分钟、附件 90 秒，超时并确认未授权时记 `delivery_connection_unavailable`，授权后清空该等待起点。授权后的文本只在原租约、原目标摘要、无受理证据、明确未发出且原因可重试时自动重试 5 次，间隔 2、4、8、16、30 秒。附件仍按原有明确失败白名单合计尝试 3 次。回执重放只核对已存证据。发送中租约过期转 unknown，不能凭迟到的未发出回执重开。
+- Engine 对存在中间消息的 IM 最终答复保存有序段落与对应中间消息 ID。仅供内部投影，公开事件继续去重。未决重合段落由原目的地的一条待核对记录保序。回执提交后立即尝试核对，主回复扫描周期补偿。已发送的段落去重，平台已受理和结果不明的段落不重复发。存在明确未发证据且额度剩余时，只补正式答案中的缺失段落，继承原预算。纯进度不能替代答案。所有进度均明确未发且无正式文字时沿用空回复提示。
+- 排队输入只在会话停止且原目标仍有效时允许内置取消提示。撤回、未知原因不广播。补发和取消提示在授权时返回 `recheck_reply=true`，Hub 在实际发送前携带当前租约再次请求 `dispatch-check`。Web 群回写核对原成员和员工代次，写消息和完成标记同事务。
+- 升级时先排空旧写入端，应用迁移后启用新版 Backend、Hub 与 Engine。旧领取数不折算成已发送次数。既有终态不回放。旧轮次丢失的段落对应关系不能推断。降级前须处理仍待核对的投递和未投影的正式答案。
+
+### Main chat delivery recovery (migration 182)
+
+The Hub returns an unready lease through the authenticated release endpoint above. Only the current unexpired lease can change state. A returned item waits five seconds and keeps its place in the destination queue. Claims remain diagnostic. Connection waits expire after four minutes for text and 90 seconds for attachments. Text retries require a current authorization, an exact destination match and evidence that dispatch never occurred. The five retry delays are 2, 4, 8, 16 and 30 seconds. Attachments retain the three-attempt policy. An expired send is uncertain and cannot restart from a late negative receipt.
+
+For IM replies, the Engine privately records which final paragraphs also appeared in intermediate messages. Receipts and periodic scans reconcile them. Confirmed deliveries suppress duplicates. Accepted or uncertain sends are never replayed. Recovery includes only missing final paragraphs and uses the remaining retry budget. A queued stop can emit only the built-in status at the original authorized destination. Withdrawals stay silent. Guarded replies require a dispatch check. Web groups also verify membership epochs before writing the status.
+
+Drain old writers, apply the migration and start the updated Backend, Hub and Engine. Existing claims do not count as dispatches. Historical terminal deliveries stay closed. Resolve pending projections before downgrade.
+
 ## 迁移与验证
 
 迁移 13 为 Platform 配置，14 为渠道主体/Inbox/history/Delivery。停旧 Backend/Engine、迁移完成、再启同代新服务，禁止忽略渠道权限的旧版本混跑或直接回退。Down 遇已有渠道事件拒绝，不能丢失主体和历史再降级。

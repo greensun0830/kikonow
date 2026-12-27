@@ -53,16 +53,33 @@ func (s *Store) controlChatCard(ctx context.Context, tx *sql.Tx, src workSource,
 	}
 	var edition int
 	var actor string
-	var hasFocusedAsset bool
-	err := tx.QueryRowContext(ctx, `SELECT k.card_edition,COALESCE(i.submitted_by,i.channel_principal_id), (i.focus_artifact_id IS NOT NULL AND i.focus_task_id IS NOT DISTINCT FROM k.id) FROM manager_tasks k JOIN manager_inputs i ON i.id=$3
- WHERE k.id=$1 AND k.source_chat_session_id=$2 AND k.card_title IS NOT NULL AND k.planning_state='started' AND i.source_kind='user'
- AND (i.focus_task_id IS NULL OR i.focus_task_id=k.id) AND `+channelCardOwner+` FOR UPDATE OF k`, arg.TaskID, src.session, src.input).Scan(&edition, &actor, &hasFocusedAsset)
+	var hasFocusedAsset, everBackground bool
+	var origin, planning string
+	err := tx.QueryRowContext(ctx, `SELECT k.card_edition,COALESCE(i.submitted_by,i.channel_principal_id),
+ (i.focus_artifact_id IS NOT NULL AND i.focus_task_id IS NOT DISTINCT FROM k.id),COALESCE(k.source_chat_session_id::text,''),k.planning_state, EXISTS(SELECT FROM manager_sessions ex WHERE ex.task_id=k.id)
+ FROM manager_tasks k `+cardReader+` WHERE k.id=$1 AND i.session_id=$2 AND `+chatCanRead+` AND `+chatCreator+`
+ AND (i.focus_task_id IS NULL OR i.focus_task_id=k.id) FOR UPDATE OF k`, arg.TaskID, src.session, src.input).Scan(&edition, &actor, &hasFocusedAsset, &origin, &planning, &everBackground)
 	if err != nil {
 		return nil, visibleError(err)
 	}
 	t, err := s.currentCardExecution(ctx, tx, src.workspace, arg.TaskID)
 	if err != nil {
 		return nil, err
+	}
+	if planning != "started" {
+		if planning == "canceled" && op == "stop_card" {
+			return getChatCard(ctx, tx, src, arg.TaskID)
+		}
+		if t == nil || planning != "planned" {
+			return nil, cardConflict()
+		}
+		return t.controlPlannedCard(src, actor, op, arg)
+	}
+	if arg.ExpectedVersion != 0 {
+		return nil, service.Fail("version_conflict", 409, "待办已启动，请重新查询")
+	}
+	if t == nil && (origin == "" || everBackground) {
+		return nil, cardConflict()
 	}
 	if op == "stop_card" {
 		return stopCurrentCard(ctx, tx, t, arg.TaskID, edition)
@@ -79,11 +96,21 @@ func (s *Store) controlChatCard(ctx context.Context, tx *sql.Tx, src workSource,
 		return nil, err
 	}
 	if replay {
-		return readCardReceipt(ctx, tx, arg.TaskID)
+		return getChatCard(ctx, tx, src, arg.TaskID)
 	}
 	out, err := applyCardInput(ctx, tx, t, arg.TaskID, edition, arg, files, false)
 	if err != nil {
 		return nil, err
+	}
+	if t == nil && origin != src.session {
+		receipt := out.(map[string]any)
+		if receipt["waiting_confirmation"] != true {
+			if _, err = s.queueInlineCardSupplement(ctx, tx, src.workspace, arg.TaskID, origin, arg.Goal); err != nil {
+				return nil, err
+			}
+			receipt["status"] = "queued"
+		}
+		return receipt, nil
 	}
 	if t != nil && !hasFocusedAsset {
 		return out, nil
@@ -111,21 +138,70 @@ func (s *Store) controlChatCard(ctx context.Context, tx *sql.Tx, src workSource,
 	return out, err
 }
 
-// Stop readiness is scoped to the current card. Inline cards never stop their shared
-// conversation; only a turn actually bound to this edition can delay a restart.
+func (t *sessionTx) controlPlannedCard(src workSource, actor, op string, arg service.WorkArguments) (any, error) {
+	ctx, tx := t.ctx, t.tx
+	if arg.RestartEdition != 0 || cardDeliveryChanged(arg) {
+		return nil, cardConflict()
+	}
+	plan, e := readPlannedTask(ctx, tx, arg.TaskID)
+	if e != nil {
+		return nil, e
+	}
+	q := service.PlannedTaskRequest{ExpectedVersion: plan.Version, Action: "cancel_todo"}
+	if arg.ExpectedVersion != 0 {
+		q.ExpectedVersion = arg.ExpectedVersion
+	}
+	var files []service.Attachment
+	if op != "stop_card" {
+		files, e = cardSupplementFiles(ctx, tx, src, t, actor, arg)
+		if e != nil {
+			return nil, e
+		}
+		if arg.Goal != "" && !cardHandoffText(arg.Goal, 65536) || arg.Goal == "" && len(files) == 0 {
+			return nil, service.Fail("invalid_card", 400, "请填写本次变化或选择附件")
+		}
+		replay, e := revisionReplay(ctx, tx, src, actor, arg)
+		if e != nil {
+			return nil, e
+		}
+		if replay {
+			result, err := getChatCard(ctx, tx, src, arg.TaskID)
+			if v, ok := result.(service.PlannedTask); ok {
+				v.Duplicate = true
+				return v, err
+			}
+			return result, err
+		}
+		q.Action = "supplement_todo"
+		if arg.Goal != "" {
+			q.Instruction = appendCardRequirements(plan.Instruction, arg.Goal)
+			if !cardHandoffText(q.Instruction, 65536) {
+				return nil, service.Fail("invalid_card", 400, "待办要求过长")
+			}
+		}
+	}
+	if e = t.mutatePlanned(service.DelegationScope{ActorID: actor, WorkspaceID: src.workspace}, q, files); e != nil {
+		return nil, e
+	}
+	if e = t.SnapshotEvent(); e != nil {
+		return nil, e
+	}
+	return getChatCard(ctx, tx, src, arg.TaskID)
+}
+
+// Keep restart eligibility and business state on the same card-specific
+// stop acknowledgement. Inline tasks never stop the shared chat.
+const settledCard = `(s.lifecycle='active' AND s.applied_stop_revision=s.stop_revision AND CASE
+ WHEN s.mode='task' THEN s.active_turn_id IS NULL AND COALESCE(s.background_process_count=0,false) AND s.block_reason IS NULL
+ AND NOT COALESCE((SELECT z.status<>'canceled' AND z.has_unknown_tool_results FROM manager_turns z WHERE z.session_id=s.id ORDER BY z.turn_no DESC LIMIT 1),false)
+ ELSE c.lifecycle='active' AND NOT EXISTS(SELECT FROM manager_sessions prior WHERE prior.task_id=k.id)
+ AND NOT EXISTS(SELECT FROM manager_turns z JOIN manager_task_card_inputs b ON b.input_id=z.input_id
+ WHERE z.id=s.active_turn_id AND b.task_id=k.id AND b.edition=ed.edition) END)`
+
 func cardStopSettled(ctx context.Context, tx *sql.Tx, id string, edition int) (bool, error) {
 	var settled bool
-	err := tx.QueryRowContext(ctx, `SELECT CASE
- WHEN ex.id IS NOT NULL THEN ex.lifecycle='active' AND ex.applied_stop_revision=ex.stop_revision
-   AND ex.active_turn_id IS NULL AND ex.background_process_count=0 AND ex.block_reason IS NULL
-   AND NOT COALESCE((SELECT z.status<>'canceled' AND z.has_unknown_tool_results FROM manager_turns z WHERE z.session_id=ex.id ORDER BY z.turn_no DESC LIMIT 1),false)
- WHEN EXISTS(SELECT FROM manager_sessions prior WHERE prior.task_id=k.id) THEN false
- ELSE EXISTS(SELECT FROM manager_sessions origin JOIN manager_conversations c ON c.id=origin.conversation_id
-  WHERE origin.id=k.source_chat_session_id AND origin.lifecycle='active' AND c.lifecycle='active'
-   AND origin.applied_stop_revision=origin.stop_revision AND NOT EXISTS(
-   SELECT FROM manager_turns z JOIN manager_task_card_inputs b ON b.input_id=z.input_id
-   WHERE z.id=origin.active_turn_id AND b.task_id=k.id AND b.edition=$2))
- END FROM manager_tasks k LEFT JOIN manager_sessions ex ON ex.task_id=k.id AND ex.card_released_at IS NULL WHERE k.id=$1`, id, edition).Scan(&settled)
+	err := tx.QueryRowContext(ctx, `SELECT `+settledCard+taskOwner+` JOIN manager_task_card_editions ed ON ed.task_id=k.id
+ WHERE k.id=$1 AND ed.edition=$2`, id, edition).Scan(&settled)
 	return settled, err
 }
 
@@ -365,8 +441,8 @@ func queueCardSupplement(t *sessionTx, id string, edition int, message, event st
 	if err != nil {
 		return "", err
 	}
-	result, err := tx.ExecContext(ctx, `INSERT INTO manager_inputs(id,workspace_id,session_id,submitted_by,channel_principal_id,channel_generation,trigger_event_id,card_handoff_id,admission_epoch,seq,text,source_kind,delivery_mode,trigger_agent_loop,focus_task_id,card_control_supplement,report_enabled,attachments)
- SELECT $2,i.workspace_id,i.session_id,i.submitted_by,i.channel_principal_id,i.channel_generation,COALESCE(CASE WHEN i.card_handoff_id IS NULL THEN NULLIF($6,'')::uuid END,i.trigger_event_id),i.card_handoff_id,i.admission_epoch,$3,$4,'system','queue',true,$5,true,i.report_enabled,$7
+	result, err := tx.ExecContext(ctx, `INSERT INTO manager_inputs(id,workspace_id,session_id,submitted_by,channel_principal_id,channel_generation,web_group_member_epoch,trigger_event_id,card_handoff_id,admission_epoch,seq,text,source_kind,delivery_mode,trigger_agent_loop,focus_task_id,card_control_supplement,report_enabled,attachments)
+ SELECT $2,i.workspace_id,i.session_id,i.submitted_by,i.channel_principal_id,i.channel_generation,i.web_group_member_epoch,COALESCE(CASE WHEN i.card_handoff_id IS NULL THEN NULLIF($6,'')::uuid END,i.trigger_event_id),i.card_handoff_id,i.admission_epoch,$3,$4,'system','queue',true,$5,true,i.report_enabled,$7
  FROM manager_sessions s JOIN manager_inputs i ON i.id=s.initial_input_id WHERE s.id=$1 AND s.task_id=$5 AND s.card_released_at IS NULL AND s.stop_revision=s.applied_stop_revision AND manager_runtime_input_actor_allowed(i.id) AND manager_execution_epoch_matches(i.id,(SELECT admission_epoch FROM platform_agents WHERE id=s.agent_id))`, t.target.Session, input, seq, text, id, event, attachments)
 	if err != nil {
 		return "", err
@@ -388,9 +464,6 @@ func cardSupplementFiles(ctx context.Context, tx *sql.Tx, src workSource, t *ses
 	if len(arg.AttachmentIDs)+len(arg.AttachmentPaths) == 0 {
 		return nil, nil
 	}
-	if len(arg.AttachmentIDs)+len(arg.AttachmentPaths) > 32 {
-		return nil, service.Fail("invalid_argument", 400, "补充附件最多 32 项")
-	}
 	if t == nil {
 		return nil, service.Fail("card_attachment_transfer_unsupported", 409, "附件补充需要同一对话的后台执行；主聊可直接使用原消息附件")
 	}
@@ -407,6 +480,14 @@ func cardSupplementFiles(ctx context.Context, tx *sql.Tx, src workSource, t *ses
 	if principal != nil {
 		ctx = service.WithChannelActor(ctx, service.ChannelActor{ID: *principal, Generation: gen})
 	}
+	return resolveCardInputFiles(ctx, src, t, actor, arg)
+}
+
+func resolveCardInputFiles(ctx context.Context, src workSource, t *sessionTx, actor string, arg service.WorkArguments) ([]service.Attachment, error) {
+	if len(arg.AttachmentIDs)+len(arg.AttachmentPaths) > 32 {
+		return nil, service.Fail("invalid_argument", 400, "附件最多 32 项")
+	}
+	channel, isChannel := service.ChannelActorFrom(ctx)
 	copyTx := *t
 	copyTx.ctx = ctx
 	copyTx.target.Actor = actor
@@ -415,7 +496,7 @@ func cardSupplementFiles(ctx context.Context, tx *sql.Tx, src workSource, t *ses
 	seen := map[string]bool{}
 	for _, id := range arg.AttachmentIDs {
 		_, ordinal, ok := service.SplitInputAttachmentID(id)
-		if !ok || seen[id] || (ordinal >= 0 && principal == nil) {
+		if !ok || seen[id] || (ordinal >= 0 && !isChannel) {
 			return nil, service.Fail("invalid_argument", 400, "附件引用无效或重复")
 		}
 		seen[id] = true
@@ -430,11 +511,11 @@ func cardSupplementFiles(ctx context.Context, tx *sql.Tx, src workSource, t *ses
 		}
 		seen[path] = true
 		var raw []byte
-		err = tx.QueryRowContext(ctx, `SELECT ref.value FROM manager_inputs i CROSS JOIN LATERAL jsonb_array_elements(i.attachments) ref
+		err = t.tx.QueryRowContext(ctx, `SELECT ref.value FROM manager_inputs i CROSS JOIN LATERAL jsonb_array_elements(i.attachments) ref
    WHERE i.session_id=$1 AND i.source_kind='user' AND i.trigger_agent_loop AND i.status NOT IN ('canceled','rejected')
    AND (($4 AND i.channel_principal_id=$2 AND i.channel_generation=$5) OR (NOT $4 AND i.submitted_by=$2 AND i.channel_principal_id IS NULL))
    AND ref.value->>'path'=$3 AND COALESCE(ref.value->>'id','')=''
-   ORDER BY i.seq DESC LIMIT 1`, src.session, actor, path, principal != nil, gen).Scan(&raw)
+   ORDER BY i.seq DESC LIMIT 1`, src.session, actor, path, isChannel, channel.Generation).Scan(&raw)
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, service.Fail("permission_denied", 403, "附件路径未获授权")
 		}

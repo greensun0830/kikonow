@@ -80,7 +80,14 @@ func TestKikoCLICatalogStripsMigratedTools(t *testing.T) {
 		t.Fatalf("channel group delegation tools: got %v, want %v", channelGroup, wantChannelGroup)
 	}
 
-	// Web group has no remaining delegation MCP tools
+	webCards := listTools(manager.ChatToolCatalogGrant{
+		Identity: id, InputID: inputID, Family: manager.ChatToolCatalogDelegation,
+		Group: true, Fixed: true, TaskCards: true,
+	})
+	if !slices.Equal(webCards, []string{"task_card_start_sub_session"}) {
+		t.Fatal(webCards)
+	}
+	// A legacy Web group grant has no delegation tools.
 	webGroup := listTools(manager.ChatToolCatalogGrant{
 		Identity: id, InputID: inputID, Family: manager.ChatToolCatalogDelegation,
 		Group: true, Fixed: true,
@@ -119,7 +126,6 @@ func TestInvokeCLIRecoveryPointsToKikoCommands(t *testing.T) {
 	for _, tc := range []struct {
 		op, rawArgs, wantTool string
 	}{
-		{"create_todo", `{"instruction":"明天跟进"}`, "kiko todo list"},
 		{"create_scheduled_task", `{"instruction":"每日汇报","schedule":{"frequency":"daily","times":["09:00"]}}`, "kiko schedule list"},
 		{"update_scheduled_task", `{"schedule_id":"55555555-5555-4555-8555-555555555555","enabled":false}`, "kiko schedule list"},
 	} {

@@ -63,7 +63,7 @@ func (s *Store) Refresh(ctx context.Context, a Assignment) (Work, error) {
  FROM manager_inputs q WHERE q.session_id=s.id AND q.status='queued' AND q.trigger_agent_loop
  AND NOT (s.mode='chat' AND c.channel_chat_type IS NOT DISTINCT FROM 'group' AND manager_ordinary_chat_source(root.id) AND `+otherGroupSpeaker+`)
  ORDER BY q.seq LIMIT 1),false),
- EXISTS(SELECT FROM manager_inputs q WHERE q.session_id=s.id AND q.status='queued'),
+ EXISTS(SELECT FROM manager_inputs q WHERE q.session_id=s.id AND q.status='queued' AND (s.mode<>'chat' OR q.trigger_agent_loop)),
  s.mode='chat' AND COALESCE(c.web_group_id IS NOT NULL OR c.channel_chat_type='group',false)
  FROM manager_sessions s LEFT JOIN manager_conversations c ON c.id=s.conversation_id LEFT JOIN manager_task_spaces sp ON sp.id=s.task_space_id
  LEFT JOIN manager_turns active ON active.id=s.active_turn_id LEFT JOIN manager_inputs root ON root.id=active.input_id
@@ -152,14 +152,15 @@ func (s *Store) Claim(ctx context.Context, w Work, newID string) (*Turn, error) 
 	var lifecycle string
 	var active *string
 	var stop, applied int64
-	err = tx.QueryRowContext(ctx, `SELECT lifecycle,active_turn_id,stop_revision,applied_stop_revision FROM manager_sessions WHERE id=$1 AND engine_id=$2 AND assignment_id=$3 AND generation=$4 FOR UPDATE`, w.SessionID, s.EngineID, w.AssignmentID, w.Generation).Scan(&lifecycle, &active, &stop, &applied)
+	var identityBlocked bool
+	err = tx.QueryRowContext(ctx, `SELECT lifecycle,active_turn_id,stop_revision,applied_stop_revision,block_reason IS NOT DISTINCT FROM 'native_identity_uncommitted' FROM manager_sessions WHERE id=$1 AND engine_id=$2 AND assignment_id=$3 AND generation=$4 FOR UPDATE`, w.SessionID, s.EngineID, w.AssignmentID, w.Generation).Scan(&lifecycle, &active, &stop, &applied, &identityBlocked)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrStale
 	}
 	if err != nil {
 		return nil, err
 	}
-	if lifecycle != "active" || parent != "active" || active != nil || stop != applied {
+	if lifecycle != "active" || parent != "active" || active != nil || stop != applied || identityBlocked {
 		return nil, nil
 	}
 	// Serialize a channel turn admission with binding revocation/reconfiguration.
@@ -248,14 +249,22 @@ func (s *Store) Claim(ctx context.Context, w Work, newID string) (*Turn, error) 
 	return v, tx.Commit()
 }
 
-func (s *Store) SetNative(ctx context.Context, w Work, id string) error {
-	return s.transaction(ctx, w, func(tx *sql.Tx) error {
-		_, err := tx.ExecContext(ctx, `UPDATE manager_sessions SET native_session_id=$2 WHERE id=$1`, w.SessionID, id)
-		return err
-	})
-}
 func (s *Store) Event(ctx context.Context, w Work, t Turn, kind string, fields map[string]any) error {
-	reply := w.Mode == "chat" && w.ConversationID != "" && kind == "agent.message" && fields["status"] == "completed"
+	return s.recordEvent(ctx, w, t, kind, fields, nil)
+}
+
+type ChannelParagraph struct {
+	Text         string `json:"text"`
+	Intermediate string `json:"intermediate,omitempty"`
+}
+
+// Keep IM coverage private and atomic with the visible, deduplicated event.
+// An entirely covered final has no public event at all.
+func (s *Store) ChannelFinal(ctx context.Context, w Work, t Turn, fields map[string]any, parts []ChannelParagraph) error {
+	return s.recordEvent(ctx, w, t, "agent.message", fields, parts)
+}
+func (s *Store) recordEvent(ctx context.Context, w Work, t Turn, kind string, fields map[string]any, parts []ChannelParagraph) error {
+	reply := w.Mode == "chat" && w.ConversationID != "" && kind == "agent.message" && (fields["status"] == "completed" || len(parts) > 0)
 	return s.scopedTransaction(ctx, w, false, reply, func(tx *sql.Tx) error {
 		var active *string
 		if err := tx.QueryRowContext(ctx, `SELECT active_turn_id FROM manager_sessions WHERE id=$1`, w.SessionID).Scan(&active); err != nil {
@@ -266,6 +275,18 @@ func (s *Store) Event(ctx context.Context, w Work, t Turn, kind string, fields m
 		}
 		if kind == "agent.tool_result" && fields["status"] == "unknown" {
 			if _, err := tx.ExecContext(ctx, `UPDATE manager_turns SET has_unknown_tool_results=true WHERE id=$1`, t.ID); err != nil {
+				return err
+			}
+		}
+		if len(parts) > 0 {
+			raw, err := json.Marshal(parts)
+			if err != nil {
+				return err
+			}
+			_, err = tx.ExecContext(ctx, `UPDATE manager_turns t SET channel_final_parts=COALESCE(t.channel_final_parts,'[]'::jsonb) ||
+           jsonb_build_array(jsonb_build_object('after',s.last_event_seq,'parts',$2::jsonb))
+          FROM manager_sessions s WHERE t.id=$1 AND s.id=t.session_id`, t.ID, raw)
+			if err != nil || fields == nil {
 				return err
 			}
 		}
@@ -466,7 +487,7 @@ func turnFailurePayload(code string) (any, error) {
 
 func inputEvent(ctx context.Context, tx *sql.Tx, w Work, input, turn string) error {
 	var data []byte
-	if err := tx.QueryRowContext(ctx, `SELECT jsonb_build_object('attachments',attachments,'confirmation_request_id',confirmation_request_id,'confirmed',confirmed,'trigger_agent_loop',trigger_agent_loop,'delivery_mode',delivery_mode,'source_kind',source_kind,'report_id',report_id,'message_id',id,'input_seq',seq::text,'submitted_by',submitted_by,'channel_principal_id',channel_principal_id,'principal_type',CASE WHEN notification_id IS NOT NULL THEN 'notification' WHEN trigger_event_id IS NOT NULL THEN 'trigger' WHEN platform_is_workspace_mcp(submitted_by) THEN 'workspace_mcp' WHEN channel_principal_id IS NULL THEN 'web' ELSE 'channel' END,'content',jsonb_build_array(jsonb_build_object('type','text','text',text)),'status',status,'cancel_reason',cancel_reason,'rejection',CASE WHEN rejection_reason IS NULL THEN NULL ELSE jsonb_build_object('code',rejection_reason,'message','输入未执行') END,'received_at',created_at,'started_at',started_at,'finished_at',finished_at) || CASE WHEN workspace_mcp_version IS NULL THEN '{}'::jsonb ELSE jsonb_build_object('workspace_mcp_version',workspace_mcp_version) END FROM manager_inputs WHERE id=$1`, input).Scan(&data); err != nil {
+	if err := tx.QueryRowContext(ctx, `SELECT jsonb_build_object('attachments',attachments,'confirmation_request_id',confirmation_request_id,'confirmed',confirmed,'trigger_agent_loop',trigger_agent_loop,'delivery_mode',delivery_mode,'source_kind',source_kind,'report_id',report_id,'message_id',id,'input_seq',seq::text,'submitted_by',submitted_by,'channel_principal_id',channel_principal_id,'principal_type',CASE WHEN notification_id IS NOT NULL THEN 'notification' WHEN trigger_event_id IS NOT NULL THEN 'trigger' WHEN platform_is_workspace_mcp(submitted_by) THEN 'workspace_mcp' WHEN channel_principal_id IS NULL THEN 'web' ELSE 'channel' END,'content',jsonb_build_array(jsonb_build_object('type','text','text',COALESCE(web_group_prefix,'')||text)),'status',status,'cancel_reason',cancel_reason,'rejection',CASE WHEN rejection_reason IS NULL THEN NULL ELSE jsonb_build_object('code',rejection_reason,'message','输入未执行') END,'received_at',created_at,'started_at',started_at,'finished_at',finished_at) || CASE WHEN workspace_mcp_version IS NULL THEN '{}'::jsonb ELSE jsonb_build_object('workspace_mcp_version',workspace_mcp_version) END FROM manager_inputs WHERE id=$1`, input).Scan(&data); err != nil {
 		return err
 	}
 	var fields map[string]any
@@ -545,7 +566,7 @@ func turnEvent(ctx context.Context, tx *sql.Tx, w Work, t Turn) error {
 }
 func snapshot(ctx context.Context, tx *sql.Tx, w Work) error {
 	var fields []byte
-	err := tx.QueryRowContext(ctx, `SELECT jsonb_build_object('title',s.title,'lifecycle',s.lifecycle,'revision',s.revision::text,'archived_at',s.archived_at,'execution',jsonb_build_object('required_actions',s.required_actions,'state',CASE WHEN s.block_reason IS NOT NULL OR s.background_process_count IS NULL THEN 'blocked' WHEN s.stop_revision>s.applied_stop_revision THEN 'stopping' WHEN s.active_turn_id IS NOT NULL THEN 'running' WHEN EXISTS(SELECT 1 FROM manager_inputs i WHERE i.session_id=s.id AND i.status='queued') THEN 'queued' ELSE 'idle' END,'active_turn_id',s.active_turn_id,'queued_input_count',(SELECT count(*) FROM manager_inputs i WHERE i.session_id=s.id AND i.status='queued'),'background_process_count',s.background_process_count,'block_reason',s.block_reason)) FROM manager_sessions s WHERE s.id=$1`, w.SessionID).Scan(&fields)
+	err := tx.QueryRowContext(ctx, `SELECT jsonb_build_object('title',s.title,'lifecycle',s.lifecycle,'revision',s.revision::text,'archived_at',s.archived_at,'execution',jsonb_build_object('required_actions',s.required_actions,'state',CASE WHEN s.block_reason IS NOT NULL OR s.background_process_count IS NULL THEN 'blocked' WHEN s.stop_revision>s.applied_stop_revision THEN 'stopping' WHEN s.active_turn_id IS NOT NULL THEN 'running' WHEN EXISTS(SELECT 1 FROM manager_inputs i WHERE i.session_id=s.id AND i.status='queued' AND (s.mode<>'chat' OR i.trigger_agent_loop)) THEN 'queued' ELSE 'idle' END,'active_turn_id',s.active_turn_id,'queued_input_count',(SELECT count(*) FROM manager_inputs i WHERE i.session_id=s.id AND i.status='queued'),'background_process_count',s.background_process_count,'block_reason',s.block_reason)) FROM manager_sessions s WHERE s.id=$1`, w.SessionID).Scan(&fields)
 	if err != nil {
 		return err
 	}

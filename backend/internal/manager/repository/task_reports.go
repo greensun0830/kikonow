@@ -36,6 +36,7 @@ type reportSource struct {
 	confirmation                                                              *reportConfirmation
 	finishedAt                                                                time.Time
 	schedule                                                                  scheduledResultNotice
+	trigger                                                                   *triggerReportSource
 }
 
 // Persist the trusted terminal receipt before trying to wake the original
@@ -80,7 +81,7 @@ func (s *Store) ReportTaskResult(ctx context.Context, r service.TaskResult) (ser
 		src.schedule = scheduledNotice(scheduleTitle, scheduleID, scheduledFor.Time)
 	}
 	if _, err = s.DB.ExecContext(ctx, `INSERT INTO manager_task_reports(id,workspace_id,source_input_id,source_turn_id,target_session_id,status,origin_chat_input_id)
- VALUES($1,$2,$3,$4,$5,'received',$6) ON CONFLICT(source_input_id) DO NOTHING`,
+ VALUES($1,$2,$3,$4,$5,'received',$6) ON CONFLICT(source_input_id,target_session_id) DO NOTHING`,
 		service.NewID(), src.workspace, src.input, nullID(r.TurnID), src.target, nullID(src.origin)); err != nil {
 		return service.TaskReport{}, err
 	}
@@ -146,7 +147,7 @@ func (s *Store) admitTaskReport(ctx context.Context, tx *sessionTx, src reportSo
 		out.Status, out.Reason = "suppressed", &reason
 		return err
 	}
-	if st.Session.Execution.QueuedInputCount >= 100 {
+	if st.TriggerQueueFull() {
 		// The receipt is durable already; reconciliation retries the wake.
 		return nil
 	}
@@ -166,7 +167,13 @@ func (s *Store) admitTaskReport(ctx context.Context, tx *sessionTx, src reportSo
 	if err = loadReportPresentation(ctx, tx.tx, &src, r.TurnID); err != nil {
 		return err
 	}
-	i, err := tx.InsertInput(service.Input{ID: service.NewID(), SessionID: src.target, SubmittedBy: src.actor, Text: taskReportText(src, r), Status: "queued", DeliveryMode: "queue", SourceKind: "task_report", ReportID: &out.ID, CreatedAt: time.Now().UTC()})
+	return queueTaskReport(ctx, tx, src, r, out, nil)
+}
+
+// Both ordinary and trigger reports enter the chat as a report-only turn.
+// A trigger has a verified destination instead of an originating speaker.
+func queueTaskReport(ctx context.Context, tx *sessionTx, src reportSource, r service.TaskResult, out *service.TaskReport, notice *string) error {
+	i, err := tx.InsertInput(service.Input{ID: service.NewID(), SessionID: src.target, SubmittedBy: src.actor, NotificationID: notice, Text: taskReportText(src, r), Status: "queued", DeliveryMode: "queue", SourceKind: "task_report", ReportID: &out.ID, CreatedAt: time.Now().UTC()})
 	if err != nil {
 		return err
 	}
@@ -261,6 +268,9 @@ func loadReportPresentation(ctx context.Context, tx *sql.Tx, src *reportSource, 
 
 func taskReportText(src reportSource, r service.TaskResult) string {
 	body := map[string]any{"background_process_count": src.background, "has_unknown_tool_results": src.unknown, "queued_input_count": src.queued, "task_id": src.task, "turn_id": r.TurnID, "input_id": src.input, "artifact_candidates": src.artifacts}
+	if src.trigger != nil {
+		body["trigger"] = src.trigger
+	}
 	if src.schedule.Name != "" {
 		body["scheduled_task"] = src.schedule
 	}
@@ -371,7 +381,7 @@ func taskReportedBlocker(text string) string {
 func (s *Store) ReconcileTaskReports(ctx context.Context, limit int) (int, error) {
 	rows, err := s.DB.QueryContext(ctx, `SELECT t.id,i.id FROM manager_inputs i JOIN manager_sessions s ON s.id=i.session_id JOIN manager_tasks k ON k.id=s.task_id LEFT JOIN manager_turns t ON t.input_id=i.id WHERE k.source_chat_session_id IS NOT NULL AND i.report_enabled AND `+ordinaryTaskResult+` AND i.finished_at<now()-interval '10 seconds' AND ((t.status IN ('completed','failed','interrupted','canceled')) OR (i.turn_id IS NULL AND i.status IN ('rejected','canceled'))) AND NOT EXISTS(SELECT FROM manager_task_reports r WHERE r.source_input_id=i.id AND
  (r.status<>'received' OR EXISTS(SELECT FROM manager_sessions chat JOIN platform_agents a ON a.id=chat.agent_id WHERE chat.id=r.target_session_id
-   AND chat.lifecycle='active' AND a.enabled AND (SELECT count(*) FROM manager_inputs q WHERE q.session_id=chat.id AND q.status='queued')>=100)))
+   AND chat.lifecycle='active' AND a.enabled AND (SELECT count(*)>=100 AND bool_or(q.trigger_agent_loop) FROM manager_inputs q WHERE q.session_id=chat.id AND q.status='queued'))))
  ORDER BY i.finished_at,i.id LIMIT $1`, limit)
 	if err != nil {
 		return 0, err

@@ -106,6 +106,9 @@ func (s *Store) MaterializeTriggerNotifications(ctx context.Context) error {
 			}
 		}
 	}
+	if err = s.advanceTriggerReports(ctx); err != nil && firstErr == nil {
+		firstErr = err
+	}
 	if err = s.materializeWebTriggerNotices(ctx); err != nil && firstErr == nil {
 		firstErr = err
 	}
@@ -136,28 +139,26 @@ func (s *Store) materializeTriggerNotice(ctx context.Context, id string) error {
 	default:
 		return nil
 	}
-	body, markdownProviders := noticeSummaryWithActivity(status, text, unknownActivity)
-	origin, err := loadTriggerEventNotice(ctx, tx, task, id)
-	if err != nil {
-		return err
-	}
-	body = prependResultNotice(origin, body)
-	_, err = tx.ExecContext(ctx, `INSERT INTO manager_trigger_notifications(id,task_id,source_input_id,source_turn_id,conversation_id,trigger_id,trigger_version,target,text,result_status,content_format)
- SELECT gen_random_uuid(),task_id,$2,$3,conversation_id,trigger_id,trigger_version,target,$4,$5,
- CASE WHEN target->>'provider'=ANY($6::text[]) THEN 'markdown' ELSE 'text' END
- FROM manager_trigger_notification_targets WHERE task_id=$1 ON CONFLICT(source_input_id,conversation_id)DO NOTHING`, task, id, turn, body, status, markdownProviders)
+	body, _ := noticeSummaryWithActivity(status, text, unknownActivity)
+	_, err = tx.ExecContext(ctx, `INSERT INTO manager_trigger_notifications(id,task_id,source_input_id,source_turn_id,conversation_id,trigger_id,trigger_version,target,text,result_status,status)
+ SELECT gen_random_uuid(),task_id,$2,$3,conversation_id,trigger_id,trigger_version,target,$4,$5,'reporting'
+ FROM manager_trigger_notification_targets WHERE task_id=$1 ON CONFLICT(source_input_id,conversation_id) DO NOTHING`, task, id, turn, body, status)
 	if err != nil {
 		return err
 	}
 	return tx.Commit()
 }
 func (s *Store) materializeWebTriggerNotices(ctx context.Context) error {
+	return s.processTriggerNotices(ctx, "status='pending' AND target->>'provider'='web'", s.sendWebTriggerNotice)
+}
+
+func (s *Store) processTriggerNotices(ctx context.Context, filter string, process func(context.Context, string) error) error {
 	// Cap pending candidates per conversation so one locked Web group with a
 	// backlog cannot fill the batch and starve notifications for other groups.
 	rows, err := s.DB.QueryContext(ctx, `SELECT id FROM (
  SELECT id,created_at,row_number() OVER (PARTITION BY conversation_id ORDER BY created_at,id) AS rn
  FROM manager_trigger_notifications
- WHERE status='pending' AND target->>'provider'='web'
+ WHERE `+filter+`
  ) ranked WHERE rn<=2 ORDER BY created_at,id LIMIT 50`)
 	if err != nil {
 		return err
@@ -176,7 +177,7 @@ func (s *Store) materializeWebTriggerNotices(ctx context.Context) error {
 	}
 	var firstErr error
 	for _, id := range ids {
-		if err = s.sendWebTriggerNotice(ctx, id); err != nil {
+		if err = process(ctx, id); err != nil {
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
@@ -244,11 +245,14 @@ func (s *Store) sendWebTriggerNotice(ctx context.Context, id string) error {
 		return err
 	}
 	message := service.NewID()
-	_, err = tx.ExecContext(ctx, `INSERT INTO manager_web_group_messages(id,workspace_id,group_id,seq,author_kind,agent_id,display_name,text)VALUES($1,$2,$3,$4,'system',$5,'系统消息',$6)`, message, w, group, seq, agent, text)
+	_, err = tx.ExecContext(ctx, `INSERT INTO manager_web_group_messages(id,workspace_id,group_id,seq,author_kind,agent_id,display_name,text,origin_input_id)
+ SELECT $1,$2,$3,$4,CASE WHEN n.context_input_id IS NULL THEN 'system' ELSE 'assistant' END,$5,
+ CASE WHEN n.context_input_id IS NULL THEN '系统消息' ELSE a.name END,$6,n.context_input_id
+ FROM manager_trigger_notifications n JOIN platform_agents a ON a.id=$5 WHERE n.id=$7`, message, w, group, seq, agent, text, id)
 	if err != nil {
 		return err
 	}
-	_, err = tx.ExecContext(ctx, `UPDATE manager_trigger_notifications SET status='sent',web_message_id=$2::uuid,provider_message_id=$2::text,confirmed_at=now(),context_status='pending',updated_at=now()WHERE id=$1`, id, message)
+	_, err = tx.ExecContext(ctx, `UPDATE manager_trigger_notifications SET status='sent',web_message_id=$2::uuid,provider_message_id=$2::text,confirmed_at=now(),updated_at=now()WHERE id=$1`, id, message)
 	if err != nil {
 		return err
 	}

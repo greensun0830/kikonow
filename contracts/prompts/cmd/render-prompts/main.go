@@ -38,8 +38,7 @@ func main() {
 		}
 	case "turn/kiko-cli":
 		if _, err := fmt.Print(prompts.KikoCLI(prompts.KikoCLIScopes{
-			Schedule: input.Values["planning"] == "true", Todo: input.Values["planning"] == "true",
-			TriggerResult: input.Values["trigger"] == "true",
+			Schedule: input.Values["planning"] == "true",
 		})); err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)

@@ -100,6 +100,7 @@ type ChannelReceipt struct {
 	ControlReply WecomControlReply `json:"control_reply,omitempty"`
 }
 type ChannelDelivery struct {
+	RecheckReply         bool                   `json:"recheck_reply,omitempty"`
 	OrdinaryReply        bool                   `json:"ordinary_reply,omitempty"`
 	HumanCard            *HumanConfirmationCard `json:"human_card,omitempty"`
 	TaskDetailCard       *TaskDetailCard        `json:"task_detail_card,omitempty"`
@@ -155,6 +156,7 @@ type ChannelStore interface {
 	MaterializeChannelReplies(context.Context) error
 	ClaimChannelDeliveryQueries(context.Context, int) ([]ChannelDelivery, error)
 	ClaimChannelDeliveries(ctx context.Context, limit int, supportsMarkdown bool, supportsMedia ...bool) ([]ChannelDelivery, error)
+	ReleaseChannelDelivery(context.Context, string, string) error
 	AuthorizeChannelDelivery(context.Context, string, string) (ChannelDelivery, error)
 	CompleteChannelDelivery(context.Context, string, DeliveryCompletion) error
 }

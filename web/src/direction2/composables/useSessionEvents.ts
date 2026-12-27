@@ -33,110 +33,223 @@ export function useSessionEvents(workspace: Ref<string>, sessionID: Ref<string>,
         ? { raw: e.message }
         : { key: fallback };
   }
-  function close() { generation++; controller?.abort(); source?.close(); source = null; if (retry) clearTimeout(retry); retry = null; refreshPending = false; refreshAgain = false; }
+  let failures = 0, badArgument = false;
+  function close() {
+    generation++;
+    controller?.abort(); controller = null;
+    source?.close(); source = null;
+    if (retry !== null) clearTimeout(retry);
+    retry = null; refreshPending = false; refreshAgain = false;
+    loading.value = loadingOlder.value = false;
+  }
+  function clearHistory() { events.value = []; session.value = null; olderCursor.value = null; }
+  function stop(e: unknown, clear = false) {
+    close();
+    if (clear) clearHistory();
+    setError(e, 'chat.stream.error.cannotRecover');
+    connectionState.value = { key: 'chat.stream.stopped' };
+  }
+  function schedule(g: number, run: () => void, reason?: unknown, polling = false) {
+    if (retry !== null || g !== generation) return;
+    const after = reason instanceof D2ApiError ? (reason.retryAfterSeconds || 0) * 1000 : 0;
+    const delay = polling ? 30000 : reconnectDelay;
+    reconnectDelay = Math.min(delay * 2, 30000);
+    retry = setTimeout(() => {
+      retry = null;
+      if (g === generation) run();
+    }, Math.max(after, delay + Math.floor(Math.random() * 80)));
+  }
+  function protocolError(e: unknown, invalidArgument = false, history = false) {
+    close();
+    if (invalidArgument && badArgument) { stop(e); return; }
+    badArgument ||= invalidArgument;
+    failures++;
+    console.warn('session.stream.invalid', sessionID.value, invalidArgument ? 'invalid_argument' : history ? 'history' : 'event');
+    if (history && failures >= 3) { stop(e); return; }
+    setError(e, 'chat.stream.error.invalidEventFormat');
+    connectionState.value = { key: 'chat.stream.reconnecting' };
+    schedule(generation, () => void load(true, true));
+  }
+  function failed(e: unknown, run: () => void, history = false) {
+    if (e instanceof LocalizedStreamError || (e instanceof D2ApiError && e.code === 'INVALID_JSON_RESPONSE')) {
+      protocolError(e, false, history); return;
+    }
+    if (e instanceof D2ApiError) {
+      if (e.code === 'invalid_cursor' && ![401,403,404].includes(e.status)) { protocolError(e, false, history); return; }
+      if (e.status < 500 && ![408,429].includes(e.status)) { stop(e, [401,403,404].includes(e.status)); return; }
+    }
+    setError(e, 'chat.stream.error.cannotRecover');
+    connectionState.value = { key: 'chat.stream.reconnecting' };
+    schedule(generation, run, e);
+  }
+  function validActions(actions: unknown) {
+    return actions == null || (Array.isArray(actions) && actions.every(action => typeof action?.type === 'string'));
+  }
+  function validSession(value: ManagerSession, id: string) {
+    if (value?.id !== id || !value.execution || typeof value.execution !== 'object' || !validActions(value.execution.required_actions)) throw new LocalizedStreamError('chat.stream.error.invalidEventFormat');
+    return value;
+  }
+  function validate(items: SessionEvent[], id: string) {
+    if (!Array.isArray(items) || items.some(e => e?.session_id !== id || typeof e.seq !== 'string' ||
+      !/^[1-9]\d*$/.test(e.seq) || !eventTypes.includes(e.type) ||
+      (e.content != null && (!Array.isArray(e.content) || e.content.some(p => !p || typeof p.type !== 'string' || (p.type === 'text' && typeof p.text !== 'string')))) ||
+      !validActions(e.required_actions))) {
+      throw new LocalizedStreamError('chat.stream.error.invalidEventFormat');
+    }
+  }
   async function refresh() {
-    const g = generation;
-    if (!sessionID.value || !controller) return;
+    const g = generation, id = sessionID.value;
+    if (!id || !controller) return;
     if (refreshPending) { refreshAgain = true; return; }
     refreshPending = true;
-    try { const value = await managerApi.session(workspace.value, sessionID.value, controller.signal); if (g === generation) session.value = value; }
-    catch (e) { if (g === generation) setError(e, 'chat.stream.error.refreshFailed'); }
-    finally { if (g === generation) { refreshPending = false; if (refreshAgain) { refreshAgain = false; void refresh(); } } }
+    try {
+      const value = await managerApi.session(workspace.value, id, controller.signal);
+      if (g === generation) session.value = validSession(value, id);
+    } catch (e) {
+      if (g === generation) failed(e, () => void load(true, true));
+    } finally {
+      if (g === generation) {
+        refreshPending = false;
+        if (refreshAgain) { refreshAgain = false; void refresh(); }
+      }
+    }
   }
   function open(cursor: string, g: number, w: string, id: string) {
-    if (g !== generation) return;
+    if (g !== generation || live?.value === false) return;
     source?.close();
-    const stream = new EventSource(managerApi.streamURL(w, id, cursor, turnID?.value || ''), { withCredentials: true }); source = stream;
-    let last = cursor, reconnecting = false;
-    stream.onopen = () => { if (g === generation) { connectionState.value = { key: 'common.state.connected' }; errorState.value = null; reconnectDelay = 2000; } };
-    async function reconnect(message: LocalizedText = { key: 'chat.stream.reconnecting' }) {
-      if (g !== generation || reconnecting) return;
-      reconnecting = true; stream.close(); connectionState.value = message;
-      const delay = reconnectDelay;
-      reconnectDelay = Math.min(delay * 2, 30_000);
-      try {
-        const current = await managerApi.session(w, id, controller!.signal);
-        if (g !== generation) return;
-        session.value = current;
-        retry = setTimeout(() => open(last, g, w, id), delay);
-      } catch (e) {
-        if (g !== generation) return;
-        setError(e, 'chat.stream.error.cannotRecover');
-        if (e instanceof D2ApiError && [400, 401, 403, 404].includes(e.status)) { connectionState.value = { key: 'chat.stream.stopped' }; events.value = []; session.value = null; return; }
-        retry = setTimeout(() => { reconnecting = false; void reconnect(); }, delay);
+    const stream = new EventSource(managerApi.streamURL(w, id, cursor, turnID?.value || ''), { withCredentials: true });
+    source = stream;
+    const active = () => g === generation && source === stream;
+    let last = cursor;
+    stream.onopen = () => {
+      if (!active()) return;
+      connectionState.value = { key: 'common.state.connected' };
+      if (!failures) { errorState.value = null; reconnectDelay = 2000; }
+    };
+    function reconnect(message: LocalizedText = { key: 'chat.stream.reconnecting' }) {
+      if (!active()) return;
+      close();
+      const next = generation;
+      controller = new AbortController();
+      connectionState.value = message;
+      async function check() {
+        try {
+          const current = await managerApi.session(w, id, controller!.signal);
+          if (next !== generation) return;
+          session.value = validSession(current, id);
+          schedule(next, () => open(last, next, w, id));
+        } catch (e) { if (next === generation) failed(e, () => void check(), true); }
       }
+      void check();
     }
-    stream.onerror = () => { void reconnect(); };
+    stream.onerror = () => reconnect();
     for (const type of eventTypes) stream.addEventListener(type, raw => {
-      if (g !== generation) return;
+      if (!active()) return;
+      const event = raw as MessageEvent<string>;
+      let value: SessionEvent;
       try {
-        const event = raw as MessageEvent<string>; const value = JSON.parse(event.data) as SessionEvent;
-        events.value = mergeEvents(events.value, [value], id);
-        if (!event.lastEventId) throw new LocalizedStreamError('chat.stream.error.missingEventCursor');
+        if (!event.lastEventId?.trim()) throw new LocalizedStreamError('chat.stream.error.missingEventCursor');
+        value = JSON.parse(event.data);
+        validate([value], id);
+        if (value.type !== type) throw new LocalizedStreamError('chat.stream.error.invalidEventFormat');
+        const latest = events.value.at(-1);
+        if (latest && BigInt(value.seq) <= BigInt(latest.seq)) return;
+        // EventSource inherits the preceding ID if a frame omitted its own.
+        if (event.lastEventId === last) throw new LocalizedStreamError('chat.stream.error.missingEventCursor');
+        const merged = mergeEvents(events.value, [value], id);
         last = event.lastEventId;
-        // The progress event is already a full snapshot. A counter update
-        // does not invalidate the session or task detail resources.
-        if (value.type === 'task.progress_updated') return;
-        if (value.type === 'task.card_updated') { changed?.(value); return; }
-        if (value.type.endsWith('.updated') || value.type === 'session.requires_action') void refresh();
-        changed?.(value);
-      } catch (e) { stream.close(); setError(e, 'chat.stream.error.invalidEventFormat'); connectionState.value = { key: 'chat.stream.stopped' }; }
+        events.value = merged;
+      } catch (e) {
+        protocolError(e instanceof LocalizedStreamError ? e : new LocalizedStreamError('chat.stream.error.invalidEventFormat'));
+        return;
+      }
+      failures = 0; badArgument = false; reconnectDelay = 2000;
+      errorState.value = null;
+      if (value.type === 'task.progress_updated') return;
+      if ((value.type.endsWith('.updated') && value.type !== 'task.card_updated') || value.type === 'session.requires_action') void refresh();
+      try { changed?.(value); } catch (e) { setError(e, 'chat.stream.error.refreshFailed'); }
     });
     stream.addEventListener('stream.error', raw => {
-      if (g !== generation) return;
-      let message: LocalizedText = { key: 'chat.stream.error.interrupted' }, code = '';
+      if (!active()) return;
       try {
-        const value = JSON.parse((raw as MessageEvent<string>).data);
-        if (value.message) message = { raw: value.message };
-        code = value.code || '';
-      } catch { /* keep safe fallback */ }
-      if (['invalid_cursor', 'invalid_argument'].includes(code)) { stream.close(); connectionState.value = { key: 'chat.stream.stopped' }; errorState.value = message; return; }
-      void reconnect(message);
+        const { code, message } = JSON.parse((raw as MessageEvent<string>).data);
+        if (['unauthorized','forbidden','access_revoked','not_found','session_not_found'].includes(code)) {
+          stop(new Error(message || t('chat.stream.error.interrupted')), true);
+          return;
+        }
+        if (code === 'invalid_cursor' || code === 'invalid_argument') {
+          protocolError(new Error(message || t('chat.stream.error.interrupted')), code === 'invalid_argument'); return;
+        }
+        reconnect(message ? { raw: message } : undefined);
+      } catch { protocolError(new LocalizedStreamError('chat.stream.error.invalidEventFormat')); }
     });
   }
-  async function load(keepHistory = false) {
-    close(); reconnectDelay = 2000;
-    if (!keepHistory) { events.value = []; session.value = null; olderCursor.value = null; }
-    errorState.value = null; connectionState.value = null; loadingOlder.value = false;
-    const g = generation, w = workspace.value, id = sessionID.value;
-    if (!w || !id) { loading.value = false; return; }
-    controller = new AbortController(); loading.value = true;
+  async function load(keepHistory = false, recovering = false) {
+    close();
+    if (!recovering) { failures = 0; badArgument = false; reconnectDelay = 2000; }
+    if (!keepHistory) { clearHistory(); errorState.value = null; connectionState.value = null; }
+    const g = generation, w = workspace.value, id = sessionID.value, turn = turnID?.value || '';
+    if (!w || !id) return;
+    controller = new AbortController();
+    const signal = controller.signal;
+    loading.value = !keepHistory || !session.value;
     try {
-      const page = await managerApi.history(w, id, '', controller.signal, turnID?.value || '');
+      const page = await managerApi.history(w, id, '', signal, turn);
       if (g !== generation) return;
-      const resource = await managerApi.session(w, id, controller.signal);
+      validate(page?.items, id);
+      const resource = await managerApi.session(w, id, signal);
       if (g !== generation) return;
-      session.value = resource;
-      // The first page after an idle interval may be disjoint from the old history.
-      const previousLast = events.value.at(-1)?.seq;
-      const overlaps = keepHistory && page.items.some(item => item.seq === previousLast);
-      events.value = mergeEvents(overlaps ? events.value : [], page.items, id);
+      const resume = page.resume_cursor;
+      if (live?.value !== false && (typeof resume !== 'string' || !resume.trim())) throw new LocalizedStreamError('chat.stream.error.missingHistoryCursor');
+      session.value = validSession(resource, id);
+      const previous = events.value, cursor = olderCursor.value;
+      const overlaps = page.items.some(item => item.seq === previous.at(-1)?.seq);
+      events.value = mergeEvents(overlaps ? previous : [], page.items, id);
       if (!overlaps) olderCursor.value = page.next_cursor;
-      if (live?.value === false) return;
-      if (!page.resume_cursor) throw new LocalizedStreamError('chat.stream.error.missingHistoryCursor');
-      open(page.resume_cursor, g, w, id);
-    } catch (e) {
-      if (g === generation) {
-        if (e instanceof D2ApiError && [401, 403, 404].includes(e.status)) { events.value = []; session.value = null; olderCursor.value = null; }
-        setError(e, 'chat.stream.error.loadFailed');
+      errorState.value = null; connectionState.value = null;
+      if (live?.value !== false && resume) {
+        if (failures >= 3) {
+          errorState.value = { key: 'chat.stream.polling' };
+          schedule(g, () => void load(true, true), undefined, true);
+        } else open(resume, g, w, id);
       }
-    }
-    finally { if (g === generation) loading.value = false; }
+      if (!overlaps && previous.length && olderCursor.value) void older(previous, cursor);
+    } catch (e) {
+      if (g === generation) failed(e, () => void load(true, true), true);
+    } finally { if (g === generation) loading.value = false; }
   }
-  async function older() {
-    const cursor = olderCursor.value, g = generation;
-    if (!cursor || loadingOlder.value || !controller) return;
+  async function older(previous: SessionEvent[] = [], previousCursor: string|null = null) {
+    const g = generation, id = sessionID.value;
+    if (!olderCursor.value || loadingOlder.value || !controller) return;
     loadingOlder.value = true;
+    const seen = new Set<string>();
     try {
-      const page = await managerApi.history(workspace.value, sessionID.value, cursor, controller.signal, turnID?.value || '');
+      while (olderCursor.value) {
+        const cursor = olderCursor.value;
+        seen.add(cursor);
+        const page = await managerApi.history(workspace.value, id, cursor, controller.signal, turnID?.value || '');
+        if (g !== generation) return;
+        validate(page?.items, id);
+        if (page.next_cursor && seen.has(page.next_cursor)) {
+          olderCursor.value = null;
+          throw new LocalizedStreamError('chat.stream.error.duplicatePageCursor');
+        }
+        events.value = mergeEvents(events.value, page.items, id);
+        olderCursor.value = page.next_cursor;
+        if (!previous.length) break;
+        if (page.items.some(item => item.seq === previous.at(-1)?.seq)) {
+          events.value = mergeEvents(previous, events.value, id);
+          olderCursor.value = previousCursor; break;
+        }
+      }
+    } catch (e) {
       if (g !== generation) return;
-      if (page.next_cursor === cursor) throw new LocalizedStreamError('chat.stream.error.duplicatePageCursor');
-      events.value = mergeEvents(events.value, page.items, sessionID.value); olderCursor.value = page.next_cursor;
-    } catch (e) { if (g === generation) setError(e, 'chat.stream.error.loadOlderFailed'); }
-    finally { if (g === generation) loadingOlder.value = false; }
+      if (e instanceof D2ApiError && [401,403,404].includes(e.status)) stop(e, true);
+      else setError(e, 'chat.stream.error.loadOlderFailed');
+    } finally { if (g === generation) loadingOlder.value = false; }
   }
   watch(turnID ? [workspace, sessionID, turnID] : [workspace, sessionID], () => { void load(); }, { immediate: true });
   if (live) watch(live, () => { void load(true); });
   onScopeDispose(close);
-  return { events, rows: computed(() => projectEvents(events.value)), session, loading, loadingOlder, error, connection, olderCursor, older, reload: () => load(), refresh };
+  return { events, rows: computed(() => projectEvents(events.value)), session, loading, loadingOlder, error, connection, olderCursor, older: () => older(), reload: () => load(), refresh };
 }

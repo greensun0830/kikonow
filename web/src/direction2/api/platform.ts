@@ -32,9 +32,11 @@ export async function platformRequest<T>(path: string, init: RequestInit = {}): 
   if (init.method && !['GET', 'HEAD'].includes(init.method)) headers.set('X-CSRF-Protection', '1');
   const response = await fetch(`/api/v1${path}`, { ...init, signal: init.signal || AbortSignal.timeout(20000), credentials: 'include', headers });
   const payload = response.status === 204 ? null : await response.json().catch(() => null);
+  if (payload === null && response.status !== 204 && init.signal?.aborted) init.signal.throwIfAborted();
   if (!response.ok) {
     const requestId = payload?.error?.request_id || response.headers.get('X-Request-ID');
-    const retry = Number(response.headers.get('Retry-After'));
+    const header = response.headers.get('Retry-After') || '';
+    const retry = /^\d+$/.test(header) ? Number(header) : Math.ceil((Date.parse(header) - Date.now()) / 1000);
     throw new D2ApiError(response.status, payload?.error?.code || `HTTP_${response.status}`, `${payload?.error?.code === 'email_verification_required' ? t('api.platform.emailVerificationRequired') : payload?.error?.message || t('api.client.requestFailed')}${requestId ? t('api.platform.requestIdSuffix', { id: requestId }) : ''}`, Number.isSafeInteger(retry) && retry > 0 ? retry : undefined);
   }
   if (response.status !== 204 && payload === null) throw new D2ApiError(response.status, 'INVALID_JSON_RESPONSE', t('api.platform.invalidResponseFormat'));

@@ -2,12 +2,13 @@
 import { computed, ref } from 'vue';
 import { taskApi, type TaskRecord } from '../api/tasks';
 import { managerApi } from '../api/manager';
-import { taskCardState } from '../utils/session-presentation';
+import { taskCardState, taskDisplayTitle } from '../utils/session-presentation';
 import { availableLocales, getMessagesForLocale, listSeparator, t } from '../i18n';
 import PublishedArtifacts from './PublishedArtifacts.vue';
+import TaskCardAudience from './TaskCardAudience.vue';
 import TaskStepProgress from './TaskStepProgress.vue';
 
-const props = defineProps<{ workspace: string; task: TaskRecord; canRevise?: boolean }>();
+const props = defineProps<{ workspace: string; task: TaskRecord; canRevise?: boolean; showAudience?: boolean }>();
 const emit = defineEmits<{ revise: [file?: string]; changed: []; details: [id?: string] }>();
 const card = computed(() => props.task.card);
 const pending = computed(() => props.task.execution.required_actions?.[0]);
@@ -57,7 +58,7 @@ const history = computed(() => {
   }
   return Array.from(editions, ([edition, files]) => ({ edition, files }));
 });
-const canCancel = computed(() => props.canRevise && props.task.inline && !props.task.card_facts_only && card.value && ['working', 'awaiting_files', 'review'].includes(card.value.state));
+const canCancel = computed(() => props.canRevise && card.value?.can_manage && props.task.inline && !props.task.card_facts_only && card.value && ['working', 'awaiting_files', 'review'].includes(card.value.state));
 const busy = ref(false);
 
 function supportingFileURL(fileID: string) {
@@ -95,15 +96,17 @@ function answer(confirmed: boolean) {
 </script>
 
 <template>
-  <section v-if="card" class="task-card" :data-task-card="task.task_id" :aria-label="card.title">
+  <section v-if="card" class="task-card" :data-task-card="task.task_id" :aria-label="taskDisplayTitle(task)">
     <header>
       <div>
         <small>{{ task.planning_state === 'planned' ? t('tasks.card.mode.planned') : task.inline ? t('tasks.card.mode.inline') : t('tasks.card.mode.background') }} · {{ t('tasks.card.edition', { edition: card.edition }) }}</small>
-        <h3>{{ card.title }}</h3>
+        <h3>{{ taskDisplayTitle(task) }}</h3>
       </div>
       <span class="state" :data-state="presentation.state">{{ presentation.label }}</span>
     </header>
-    <div v-if="task.planning_state !== 'planned' && task.planning_state !== 'canceled'" class="card-progress">
+    <TaskCardAudience v-if="showAudience && card.business_state" :key="task.task_id" :workspace="workspace"
+      :task-id="task.task_id" :card="card" :handler="task.agent.name" @changed="emit('changed')" />
+    <div v-if="!card.shared_only && task.planning_state !== 'planned' && task.planning_state !== 'canceled'" class="card-progress">
       <details v-if="submitted || card.state === 'stopped'">
         <summary><strong>{{ t('tasks.card.section.executionRecord') }}</strong><span>{{ facts.join(' · ') }}</span></summary>
         <p v-if="reportedSummary" class="facts">{{ reportedSummary }}</p>
@@ -161,13 +164,13 @@ function answer(confirmed: boolean) {
         <PublishedArtifacts :files="entry.files" :workspace="workspace" :task-id="task.task_id" :can-revise="!!canRevise" @revise="emit('revise', $event)" />
       </div>
     </details>
-    <details>
+    <details v-if="!card.shared_only">
       <summary>{{ t('tasks.card.section.requirements') }}</summary>
       <p>{{ card.requirements }}</p>
       <small v-if="card.required_files.length">{{ t('tasks.card.requiredFiles', { files: card.required_files.join(listSeparator()) }) }}</small>
     </details>
     <footer>
-      <button v-if="card.state === 'review' && canRevise" class="accept" type="button" :disabled="busy" @click="decide('delivered')">{{ t('tasks.card.action.accept') }}</button>
+      <button v-if="card.state === 'review' && card.can_manage" class="accept" type="button" :disabled="busy" @click="decide('delivered')">{{ t('tasks.card.action.accept') }}</button>
       <button v-if="canRevise && task.planning_state !== 'planned' && task.planning_state !== 'canceled'" type="button" @click="emit('revise')">{{ t('tasks.card.action.revise') }}</button>
       <button v-if="canCancel" type="button" :disabled="busy" @click="decide('stopped')">{{ t('tasks.card.action.cancel') }}</button>
       <button v-if="card.related_task_id && canRevise" type="button" @click="emit('details', card.related_task_id)">{{ t('tasks.card.action.viewRelated') }}</button>

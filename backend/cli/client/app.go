@@ -196,23 +196,6 @@ func transportRecovery(group, action string, payload map[string]any) map[string]
 			}
 			return rec
 		}
-	case "todo":
-		switch action {
-		case "create":
-			return map[string]any{
-				"action":       "query",
-				"outcome":      "unknown",
-				"tool":         "kiko todo list",
-				"instructions": "待办创建结果尚未确认（请求在传输或回包阶段中断）。先运行 `kiko todo list` 核对当前会话的待办；无法确认前不要盲目重发或另建待办。",
-			}
-		case "start", "update", "cancel":
-			return map[string]any{
-				"action":       "query",
-				"outcome":      "unknown",
-				"tool":         "kiko todo list",
-				"instructions": "待办变更结果尚未确认（请求在传输或回包阶段中断）。先运行 `kiko todo list`（或使用 `task_card_get` 读取正文与版本）核对当前状态；无法确认前不要盲目重试。",
-			}
-		}
 	case "employee":
 		switch action {
 		case "create":
@@ -274,8 +257,6 @@ func isHelpArg(arg string) bool {
 func allGroups() []groupSpec {
 	return []groupSpec{
 		scheduleGroup(),
-		todoGroup(),
-		triggerGroup(),
 		employeeGroup(),
 		groupHistoryGroup(),
 		spaceHistoryGroup(),

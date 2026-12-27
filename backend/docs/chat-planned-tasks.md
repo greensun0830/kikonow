@@ -1,43 +1,35 @@
 # 主对话待办与执行任务
 
-主对话工具移除 `task_delegation_list_targets`。仍仅委派当前员工、当前 Conversation，不因此开放跨员工、TaskSpace、事项或人工确认。
+待办就是一张尚未启动的[任务卡](../../docs/proposal/task-cards.md)。用户说「先记下，等我说开始」时保存待办。用户指定到点自动执行或提醒时，使用[定时计划](chat-schedules.md)的 `kiko schedule`。
 
 ## 工具
 
-- `create_session`：立即创建并受理执行任务，保持现有行为。
-- `task_card_todo_create` 保存未来实际执行的目标、范围、限制和独立审批前提，延迟调度由 `planning_state=planned` 表达。返回稳定 Task/Session ID 和 `planning_version`。
-- `task_card_todo_list`：按需加载，只列本会话有权查看、尚未启动且未归档的待办；只返回列表摘要，每页最多 20 项。正文和修改前的版本用 `task_card_get` 读取，旧目录未提供时才用 `get_session`。
-- `task_card_todo_start`：仅在用户明确要求启动时调用，必传该未启动待办当前的 `expected_version`。版本可来自查询；同一轮明确要求「修改后启动」时，可直接用同一个待办的非重放补充成功回执所给的新版本。缺版本、冲突、结果不明或回执标为 `duplicate` 时，查原待办的最新状态和完整正文，确认当前保存内容仍符合用户要求，再决定是否启动。已启动或已取消不重启。从回执取版本不改变后端的权限、独立审批或版本检查。
-- `task_card_todo_cancel`：仅取消尚未启动待办。已启动返回 `already_started`，绝不调用 stop；取消后不能再启动。
-- `list_sessions/get_session`：包含待办状态与版本；待办详情返回保存的全部正文、`application=on_start`、可用动作，不伪造 Turn 或结果。
-- `supplement_task`：已启动任务支持文字、有序附件或二者，按默认 steer 追加，不重写已执行历史。
-- `stop_session`：只停止已启动任务，不能当作取消待办，也不是暂停/恢复。
+| 用户意图 | 任务卡 MCP | 处理方式 |
+| --- | --- | --- |
+| 先记下 | `task_card_create` | 传 `title`、`goal`、`request_key` 和 `defer_start=true`，可附获准的 `files`。返回 `task_id` 和 `planning_version`。省略延迟标记时沿用普通建卡流程。 |
+| 还有哪些待办 | `task_card_list` | 用 `planning_state=planned` 只列可见、未启动且未归档的待办。先过滤再分页，默认 20 项，最多 50 项，续页用 `next_before_task_id`。省略筛选时列出全部可见卡。 |
+| 查这一项 | `task_card_get` | 传 `task_id`。创建人私聊可看保存的 `instruction`、附件引用和版本。群及个人关注者仅看共享摘要。 |
+| 改一下，先别做 | `task_card_supplement` | `changes` 只写变化。可以单独补充 `files`，已存附件去重保留。仍为 `planned`，返回新版本。 |
+| 现在开始 | `task_card_start_sub_session` | 仅传 `task_id` 和 `expected_version`。沿用保存的要求、附件和预留 Session。普通任务转后台仍传 `instructions`。 |
+| 取消待办 | `task_card_stop` | 对未启动卡传 `task_id` 和 `expected_version`，直接变为 `canceled`，不产生执行或完成回告。 |
 
-## 待办状态语义
+待办操作的 `expected_version` 使用最近读到的 `planning_version` 字符串。它与执行步骤的 `plan_version`、输入序号、卡片版本各自独立。启动必传版本。补充和取消传入版本时，若卡已变更或已开工，拒绝本次操作。普通已启动卡的补充和停止不传待办版本。
 
-保留 planned 不执行、启动保留 Task ID、启动时重验模型/权限、补充 on_start、CAS 与幂等、取消待办不停止执行的语义。保持一 Task 一 task Session：待办有一个不执行的空配置 Session，但没有 Input、Turn、原生 Pi session、Sandbox 或能力快照。第一次显式启动才取得当时可用配置/能力快照并生成唯一首 Input。
+例如，用户说「按货区分组，现在开始」。先查原卡，若仍为 `planned` 且版本为 `"1"`，补充 `changes="按货区分组"` 和 `expected_version="1"`。确认保存回执是同一卡的新版本 `"2"` 后，用该版本启动。若遇到重放、冲突或结果不明，先重新查询并核对当前要求。不要猜版本、另建卡或重新提交整段正文。
 
-## 安全与原子性
+## 权限与状态
 
-新待办动作限同源主对话和原创建主体；渠道主体仍须当前绑定代次及权限有效。每次调用和幂等重放都先重新核验来源的活动输入、授权、会话及员工状态。既有已运行任务的群协作语义不改变。
-
-事务复用 Manager 的员工、Conversation、source Session、目标 Session 锁序；待办修改再锁一对一 Task。启动/取消/补充竞争相同 `planning_version` 只能一个成功；服务端以原对话、可信用户 Input、操作、目标及规范化参数生成去重键。不同用户输入不自动重放旧操作。正文覆盖、规划状态转换、配置快照、首 Input、可靠事件及去重引用在同一事务提交；模型配置不可用则全部回滚，待办仍未启动。
-
-通用 SubmitInput 在服务层拒绝 planned/canceled，数据库 INSERT guard 再次阻止旁路。Dispatch 只分配真实待执行 Input；无输入的待办不占执行容量。通用 stop 对待办返回明确错误，archive 仍表示关闭会话而不是取消待办，归档后不能启动。
-
-执行提示词根据已提交的 `task_card_todo_start` 记录说明延迟调度条件已满足，并要求继续遵守独立业务审批、指定人员确认、期限和其他任务限制。普通任务也使用 `planning_state=started`，因此提示词依据实际操作记录识别显式启动。任务 Input 保留原业务正文。
-
-幂等重放返回原资源当前状态及 duplicate，不暗示过去动作再次执行。取消和补充不会制造任务完成回告。真正启动后的轮次仍走既有 task_report。
-
-## 边界
-
-本轮不实现事项交接、人工确认、暂停恢复、资料共享或跨员工委派。不得把 `idle`、一轮 completed 或受理成功解释为业务任务已经完成。测试和验收状态以交付报告为准。
+- 沿用[任务卡查询和操作权限](../../docs/proposal/task-cards.md)。创建人可在能查到卡的普通主对话补充或取消。群内只查询本群关注的卡，关注对象默认只读。附件只允许从原对话转入。
+- 启动复用原对话的子会话授权。创建人须在原主对话明确要求启动。服务端重新检查当前输入、会话、员工、渠道主体及绑定代次。系统回告和确认专用轮不授予启动权限。
+- 建卡事务保存要求、创建人、默认关注对象和预留 Session。未启动时没有执行 Input、Turn、模型快照或沙箱，不占执行容量。通用输入在服务和数据库两层受限。归档后不能启动。
+- 启动锁定原卡并核对版本，用当时可用的模型配置生成唯一首条执行输入。配置不可用则回滚。相同输入的相同请求重放只返回原任务。同一待办不能启动两次，已取消的待办不能启动。
+- 执行提示词根据实际启动记录说明等待启动的条件已经满足。独立审批、指定人确认、期限及其他约束仍然有效。启动受理只说明已入队，后续按普通任务回告。
 
 ## 查询与追加回执
 
 `list_sessions` 的 `planning_state`、`execution_state`、`latest_turn_status` 三项独立筛选按 AND 组合，游标绑定完整筛选及访问范围。轮次 completed 不代表业务事项完成。
 
-`get_session` 保留执行状态、最新/指定 Turn 和可靠结果分页；另返回当前 `input_revision`，默认最新或 `input_id` 指定的输入回执。Manager 为已启动任务的追加确定来源 Input、去重键和输入版本，在事务内检查后写入；相同来源、目标和正文及有序路径重试返回原回执。待办修改使用 `task_card_todo_update`：先用 `task_card_get`（旧目录用 `get_session`）读取当前完整 `instruction` 与 `planning_version`，合并本次变更后提交完整新正文和当前版本，原正文整段替换。只补附件时省略正文，附件追加并去重。版本冲突重新读取合并；修改不启动待办。
+`get_session` 保留执行状态、最新/指定 Turn 和可靠结果分页；另返回当前 `input_revision`，默认最新或 `input_id` 指定的输入回执。Manager 为已启动任务的追加确定来源 Input、去重键和输入版本，在事务内检查后写入；相同来源、目标和正文及有序路径重试返回原回执。
 
 回执 `recorded=true` 只说明平台保存，`delivery=pending` 表示仍等待或尚无明确投递证据；`received` 只对应原生上下文已 committed；`unknown` 表示投递结果不明；`not_received/not_delivered` 表示明确缺席或未送出的取消/拒绝。`application=unconfirmed` 始终不声称模型语义上应用了指令。输入 seq 是输入版本，待办 planning_version 是规划 CAS 版本，二者不混用。查询、重放均重新核验权限。
 
