@@ -202,8 +202,7 @@ const humanActorQuery = runtimeActorQuery + ` AND s.mode='chat' AND (` + private
 func lockRuntimeActor(ctx context.Context, tx *sql.Tx, v service.HumanRuntimeScope, query string) (service.HumanRuntimeScope, error) {
 	id := v.Identity
 	err := tx.QueryRowContext(ctx, `SELECT s.workspace_id,s.agent_id,t.id,s.mode,COALESCE(i.submitted_by::text,''),COALESCE(i.channel_principal_id::text,''),i.text,
- COALESCE((SELECT r.id::text FROM manager_human_requests r WHERE r.id=i.human_request_id AND r.resume_input_id=i.id
- AND r.state='revised' AND r.answer->>'decision'='revise'),'')`+query+
+ COALESCE(manager_correction_request(i.id)::text,'')`+query+
 		` FOR UPDATE OF s FOR SHARE OF a`, id.SessionID, id.EngineID, id.AssignmentID, id.Generation, v.InputID).
 		Scan(&v.Workspace, &v.Agent, &v.Turn, &v.Mode, &v.User, &v.ChannelPrincipal, &v.Text, &v.CorrectionRequestID)
 	return v, visibleError(err)
@@ -215,17 +214,14 @@ func (s *Store) HumanTaskTool(ctx context.Context, scope service.HumanRuntimeSco
 		return nil, err
 	}
 	defer tx.Rollback() //nolint:errcheck // Commit handles success.
-	scope, err = lockRuntimeActor(ctx, tx, scope, runtimeActorQuery+` AND ((s.mode='task' AND EXISTS(SELECT FROM manager_tasks k WHERE k.id=s.task_id AND k.card_title IS NOT NULL)) OR (manager_ordinary_chat_source(i.id) AND manager_runtime_input_actor_allowed(i.id)) OR `+webCardCommentInput+`
- OR EXISTS(SELECT FROM manager_human_requests r WHERE r.id=i.human_request_id AND r.resume_input_id=i.id AND r.card_task_id IS NOT NULL))`)
+	scope, err = lockRuntimeActor(ctx, tx, scope, runtimeActorQuery+` AND ((s.mode='task' AND EXISTS(SELECT FROM manager_tasks k WHERE k.id=s.task_id AND k.card_title IS NOT NULL)) OR (manager_ordinary_chat_source(i.id) AND manager_runtime_input_actor_allowed(i.id)) OR `+webCardCommentInput+` OR (s.mode='chat' AND manager_followup_chat_source(i.id) IS NOT NULL)
+ OR manager_correction_request(i.id) IS NOT NULL OR EXISTS(SELECT FROM manager_human_requests r WHERE r.id=i.human_request_id AND r.resume_input_id=i.id AND r.card_task_id IS NOT NULL))`)
 	if err != nil {
 		return nil, err
 	}
 	if scope.CardBoundaryProfile != "" {
 		profile := scope.Mode
-		if scope.CorrectionRequestID != "" {
-			profile = "correction-" + profile
-		}
-		if scope.CardBoundaryProfile != profile {
+		if scope.CardBoundaryProfile != profile && (scope.CorrectionRequestID == "" || scope.CardBoundaryProfile != "correction-"+profile) {
 			return nil, service.Fail("human_tool_forbidden", 403, "当前执行不能使用这个确认流程")
 		}
 	}
@@ -304,6 +300,15 @@ func createHumanRequest(ctx context.Context, tx *sql.Tx, scope service.HumanRunt
 	}
 	if err := question.Validate(); err != nil {
 		return out, err
+	}
+	if scope.CorrectionRequestID != "" && scope.Mode == "chat" && scope.CardBoundaryProfile != "correction-chat" {
+		var card string
+		if err := tx.QueryRowContext(ctx, `SELECT card_task_id FROM manager_human_requests WHERE id=$1`, scope.CorrectionRequestID).Scan(&card); err != nil {
+			return out, err
+		}
+		if card != question.TaskID {
+			scope.CorrectionRequestID = ""
+		}
 	}
 	if scope.CorrectionRequestID != "" && (question.AnswerType != "decision" || len(question.Questions) != 0) {
 		return out, service.Fail("human_reapproval_required", 409, "请为修改后的方案发起审批，不要提交表单或题目")

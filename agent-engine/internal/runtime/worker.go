@@ -401,7 +401,7 @@ func (w *Worker) cleanupSession(ctx context.Context, current repository.Work, cl
 }
 
 func prepareTurnEndpoint(ctx context.Context, runner *integration.Runner, session string, cfg *integration.HarnessConfig, turn repository.Turn) (integration.Endpoint, error) {
-	if runner == nil || !cfg.EmployeeResourcesAllowed() || turn.Input.CorrectionOnly {
+	if runner == nil || !cfg.EmployeeResourcesAllowed() {
 		return integration.Endpoint{}, nil
 	}
 	endpoint, err := runner.Prepare(ctx, session)
@@ -568,7 +568,7 @@ func (w *Worker) prepareTurnRunner(ctx context.Context, current repository.Work,
 	timings.stage = "runner_prepare"
 	at := time.Now()
 	defer func() { timings.runnerMS = time.Since(at).Milliseconds() }()
-	if bridge != nil && (cfg.FixedChatCatalog || !options.discoverBeforeTurn && current.Mode == "task" && runner != nil) && cfg.EmployeeResourcesAllowed() && !turn.Input.CorrectionOnly {
+	if bridge != nil && (cfg.FixedChatCatalog || !options.discoverBeforeTurn && current.Mode == "task" && runner != nil) && cfg.EmployeeResourcesAllowed() {
 		phase := w.newChatToolPhase(ctx, current, turn, runner, warmup)
 		phase.channelCLI = cfg.CLIWindow()
 		endpoint := integration.Endpoint{URL: bridge.url, Token: phase.bearer, LocalCatalog: true}
@@ -608,7 +608,7 @@ func (w *Worker) prepareTurnLaunch(ctx context.Context, current repository.Work,
 	if err != nil {
 		return turnLaunch{}, "", err
 	}
-	if current.Mode == "chat" && !cfg.ReportOnly && !cfg.ConfirmationOnly && turn.Input.HasImageReference {
+	if current.Mode == "chat" && !cfg.ConfirmationOnly && turn.Input.HasImageReference {
 		appendChatReminder(&prepared, prompts.Text("turn/chat-image-reference-only"))
 	}
 	var temporaryDir string
@@ -855,7 +855,7 @@ func (w *Worker) prompt(ctx context.Context, work repository.Work, turn reposito
 		return "canceled", "", ""
 	}
 	promptCtx, cancel := context.WithCancelCause(ctx)
-	executionDeadline := time.Now().Add(executionBudget(work.Mode, confirmationOnly || turn.Input.CorrectionOnly))
+	executionDeadline := time.Now().Add(executionBudget(work.Mode, confirmationOnly))
 	defer cancel(nil)
 	steeringState := &steering{}
 	root := turn.Input
@@ -938,9 +938,6 @@ func (w *Worker) settlePromptResult(ctx, promptCtx context.Context, work reposit
 	status, code, summary := w.finishPrompt(ctx, writer, client, steeringState, hasPending, parked, stopped, err, confirmErr)
 	if status == "failed" {
 		w.logPromptFailure(ctx, work, turn, context.Cause(promptCtx), errors.Join(err, confirmErr, writer.err))
-	}
-	if turn.Input.CorrectionOnly && status == "completed" {
-		return "failed", "human_reapproval_required", summary
 	}
 	return status, code, summary
 }

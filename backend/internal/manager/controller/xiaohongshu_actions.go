@@ -43,7 +43,7 @@ func (s *Server) effectiveXiaohongshuAccounts(ctx context.Context, cfg manager.H
 }
 
 func xiaohongshuExecution(cfg manager.HarnessConfig) bool {
-	return cfg.EmployeeResourcesAllowed() && !cfg.ReportOnly && !cfg.ConfirmationOnly && cfg.Configuration.Capabilities != nil
+	return cfg.EmployeeResourcesAllowed() && !cfg.ConfirmationOnly && cfg.Configuration.Capabilities != nil
 }
 
 func xiaohongshuBindingIDs(packs []platform.CapabilityPackage) []string {

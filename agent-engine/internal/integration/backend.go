@@ -83,7 +83,7 @@ type HarnessConfig struct {
 }
 
 func (c HarnessConfig) EmployeeResourcesAllowed() bool {
-	return c.Mode == "task" || (c.Mode == "chat" && c.ChatExecution && !c.ReportOnly && !c.ConfirmationOnly)
+	return !c.ConfirmationOnly && (c.Mode == "task" || c.Mode == "chat" && c.ChatExecution)
 }
 
 func (c HarnessConfig) HasKikoCLIScope(scope string) bool {

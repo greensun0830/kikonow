@@ -13,7 +13,7 @@ import (
 )
 
 func wecomCLIPin(cfg service.HarnessConfig) (platform.RuntimeAccountPin, bool) {
-	if !cfg.EmployeeResourcesAllowed() || cfg.ReportOnly || cfg.ConfirmationOnly || cfg.CardBoundaryCorrection ||
+	if !cfg.EmployeeResourcesAllowed() || cfg.ConfirmationOnly ||
 		cfg.Mode == "task" && cfg.WorkRole != "ordinary" || cfg.Configuration.Capabilities == nil {
 		return platform.RuntimeAccountPin{}, false
 	}

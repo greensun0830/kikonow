@@ -18,6 +18,9 @@ type DelegationIdentity struct {
 	Generation   int64  `json:"generation,string"`
 }
 type DelegationScope struct {
+	FollowupSchedule                                          bool // Server-resolved live follow-up turn; never model supplied.
+	TaskSpaceID, TriggerID                                    string
+	TriggerVersion                                            int64
 	CardTaskID                                                string
 	CardOnly                                                  bool
 	SourceFilesUnused                                         bool
@@ -149,9 +152,6 @@ func (d *Delegation) CallAuthorizedModel(ctx context.Context, scope DelegationSc
 
 func (d *Delegation) callAuthorized(ctx context.Context, scope DelegationScope, name string, args DelegationArgs) (any, error) {
 	scope.SourceFilesUnused = args.SourceFilesUnused
-	if scope.ReportOnly && name != "reply_with_files" && name != "select_artifacts_for_delivery" && name != "send_task_detail_link" {
-		return nil, Fail("user_authorization_required", 403, "任务回报只能说明结果或询问用户，业务操作需要用户输入")
-	}
 	if scope.WebGroup != nil {
 		ctx = WithWebGroupExecution(ctx, *scope.WebGroup)
 	}

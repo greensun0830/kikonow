@@ -209,11 +209,11 @@ func testCardConfirmation(t *testing.T, mode string) {
 			t.Fatalf("material counted as deliverable: %d %v", count, e)
 		}
 	}
-	// This call never reaches the provider: even a preflight performed
-	// before receipt must revalidate once it acquires the Session lock.
-	err = store.RecordCapabilityCall(ctx, active, manager.CapabilityCall{ID: manager.NewID(), InputID: input, Status: "authorized"})
-	if !errors.As(err, &denied) || denied.Code != "turn_tool_window_closed" {
-		t.Fatalf("new external side effect authorized after receipt: %v", err)
+	// A known card confirmation is not a blanket tool embargo. It is the
+	// affected card's actual state (asserted above) that prevents delivery.
+	var ordinaryToolsOpen bool
+	if err = db.QueryRow("SELECT manager_turn_accepts_tool_calls($1)", turn).Scan(&ordinaryToolsOpen); err != nil || !ordinaryToolsOpen {
+		t.Fatalf("card receipt closed independent tools: %t %v", ordinaryToolsOpen, err)
 	}
 	// End and release the execution process before the human replies.
 	reviewExec(t, db, `UPDATE manager_human_requests SET state='pending',fenced_at=now() WHERE id=$1`, req.ID)
@@ -369,6 +369,34 @@ func testCardReapproval(t *testing.T, store *managerrepo.Store, workspace, owner
 	if err = db.QueryRowContext(ctx, "SELECT card_gate_released_at IS NULL FROM manager_human_requests WHERE id=$1", old.ID).Scan(&gateStillHeld); err != nil || !gateStillHeld {
 		t.Fatalf("rejected correction changed the old gate: %v %v", gateStillHeld, err)
 	}
+	// A long-running preparation command must be allowed to wake the
+	// revised request, but the same card still cannot finish without approval.
+	if !cx {
+		reviewFinishTurn(t, db, active.SessionID, input, turn)
+		reviewExec(t, db, `UPDATE manager_sessions SET last_turn_no=2 WHERE id=$1`, active.SessionID)
+		zero := 0
+		process := manager.NewID()
+		ack, e := store.AcceptProcessCompletions(ctx, active.SessionID, manager.ProcessCompletionBatch{
+			EngineID: active.EngineID, AssignmentID: active.AssignmentID, Generation: active.Generation,
+			Completions: []manager.ProcessCompletion{{ProcessID: process, OriginTurnID: turn, Outcome: "succeeded", ExitCode: &zero}},
+		})
+		if e != nil || len(ack) != 1 {
+			t.Fatal("correction completion receipt", ack, e)
+		}
+		if e = store.ReconcileProcessCompletions(ctx); e != nil {
+			t.Fatal(e)
+		}
+		var wake, request string
+		var admitted bool
+		if e = db.QueryRowContext(ctx, `SELECT id,manager_correction_request(id),manager_runtime_input_actor_allowed(id) FROM manager_inputs WHERE session_id=$1 AND process_completion_id=$2`, active.SessionID, process).Scan(&wake, &request, &admitted); e != nil || request != old.ID || !admitted {
+			t.Fatal("correction wake", wake, request, admitted, e)
+		}
+		reviewStartTurn(t, db, workspace, active.SessionID, wake, active.AssignmentID, active.Generation)
+		scope.InputID = wake
+		if _, e = store.WorkTool(ctx, manager.WorkScope{Identity: active, InputID: wake}, "finish_task", manager.WorkArguments{TaskID: target, Result: "must not finish"}); e == nil {
+			t.Fatal("Bash wake bypassed original approval")
+		}
+	}
 	question.TaskID = ""
 	question.Goal = "仅保留本月数据，是否批准提交？"
 	if cx {
@@ -409,12 +437,12 @@ func testCardReapprovalMCP(t *testing.T, store *managerrepo.Store, scope manager
 		cfg.CardBoundaryMCPToken == "" || cfg.HumanToolsToken == "" {
 		t.Fatalf("CX correction config not complete: HTTP %d (%v)", rec.Code, err)
 	}
-	unwrapped, err := manager.VerifyCardBoundaryMCP(engineSecret, "correction-"+cfg.Mode, scope.InputID, cfg.CardBoundaryMCPToken)
+	unwrapped, err := manager.VerifyCardBoundaryMCP(engineSecret, cfg.Mode, scope.InputID, cfg.CardBoundaryMCPToken)
 	if err != nil || unwrapped != scope.Identity {
 		t.Fatalf("incorrect correction identity: %v", err)
 	}
-	if _, err := manager.VerifyCardBoundaryMCP(engineSecret, cfg.Mode, scope.InputID, cfg.CardBoundaryMCPToken); err == nil {
-		t.Fatal("correction credential authorized an ordinary profile")
+	if _, err := manager.VerifyCardBoundaryMCP(engineSecret, "correction-"+cfg.Mode, scope.InputID, cfg.CardBoundaryMCPToken); err == nil {
+		t.Fatal("ordinary credential authorized a different profile")
 	}
 	args := map[string]any{"type": "approval", "candidate_id": q.CandidateID, "rules_version": fmt.Sprint(q.RulesVersion),
 		"goal": q.Goal, "known_facts": q.KnownFacts, "background": q.Background, "completion_criteria": q.CompletionCriteria,
@@ -427,7 +455,7 @@ func testCardReapprovalMCP(t *testing.T, store *managerrepo.Store, scope manager
 	if err != nil {
 		t.Fatal(err)
 	}
-	req = httptest.NewRequest(http.MethodPost, humanconfirmation.BoundaryMCPPrefix+"correction-"+cfg.Mode, strings.NewReader(
+	req = httptest.NewRequest(http.MethodPost, humanconfirmation.BoundaryMCPPrefix+cfg.Mode, strings.NewReader(
 		`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"task_card_confirmation_request","arguments":`+string(body)+`}}`))
 	req.Header.Set("Authorization", "Bearer "+cfg.CardBoundaryMCPToken)
 	req.Header.Set("X-Kiko-Human-Input", scope.InputID)

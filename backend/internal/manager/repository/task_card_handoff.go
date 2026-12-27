@@ -130,14 +130,11 @@ func checkCardBoundaryHandoff(ctx context.Context, tx *sql.Tx, hs service.HumanR
 	if src.role == "chat" {
 		profile = "chat"
 	}
-	var correcting, confirming bool
-	if err := tx.QueryRowContext(ctx, `SELECT
- EXISTS(SELECT FROM manager_human_requests r WHERE r.resume_input_id=$1 AND r.session_id=$2 AND r.state='revised'),
- EXISTS(SELECT FROM manager_human_requests r WHERE r.turn_id=$3 AND r.replaces_request_id IS NULL)`,
-		src.input, src.session, src.turn).Scan(&correcting, &confirming); err != nil {
+	var confirming bool
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT FROM manager_human_requests r WHERE r.turn_id=$1 AND r.replaces_request_id IS NULL)`, src.turn).Scan(&confirming); err != nil {
 		return err
 	}
-	if hs.CardBoundaryProfile != profile || correcting || op == "card_handoff_prepare" && confirming {
+	if hs.CardBoundaryProfile != profile || op == "card_handoff_prepare" && confirming {
 		return cardHandoffConflict()
 	}
 	return nil

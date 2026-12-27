@@ -48,7 +48,7 @@ func projectCodexResources(root, backend string, work repository.Work, turn repo
 }
 
 func projectCodexResourcesAt(root, backend string, work repository.Work, turn repository.Turn, cfg integration.HarnessConfig, servers map[string]codexlab.MCPServer, skillDir string) (string, error) {
-	if !cfg.EmployeeResourcesAllowed() || cfg.ReportOnly || cfg.ConfirmationOnly || turn.Input.CorrectionOnly || cfg.WorkRole == "assignee" || cfg.WorkRole == "review" {
+	if !cfg.EmployeeResourcesAllowed() || cfg.ConfirmationOnly || cfg.WorkRole == "assignee" || cfg.WorkRole == "review" {
 		return "", nil
 	}
 	if !configurationOwnerMatches(work, cfg) {

@@ -104,7 +104,7 @@ func (c *HarnessConfig) ConfigureClientFeatures(cards, promptSections, subSessio
 
 // EmployeeResourcesAllowed is evaluated from the trusted source of the active Input.
 func (c HarnessConfig) EmployeeResourcesAllowed() bool {
-	return c.Mode == "task" || (c.Mode == "chat" && c.ChatExecution && !c.ReportOnly && !c.ConfirmationOnly)
+	return !c.ConfirmationOnly && (c.Mode == "task" || c.Mode == "chat" && c.ChatExecution)
 }
 
 type WebhookFile struct {

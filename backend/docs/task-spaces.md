@@ -133,3 +133,7 @@ selectionMode 的 all/allowlist/denylist 是选中模式，不能把其保存的
 `TestTaskSpaceRuntimeLiveModel` 最终加强版通过（51.95 秒），使用 `deepseek-v4-flash-0731`、`anthropic_messages`：API 创建同空间两个 Task；两个不同 native_session_id；各自真实 write 和 bash_start 完成事件；独立目录的不同口令文件；Engine 重启后各任务仅凭各自原生历史回答本任务口令；归档一个任务保留另一任务文件。此前一轮 71.21 秒亦通过。
 
 这些结果证明本次任务归属、运行上下文与目录分离链路，不证明 OS 安全隔离、任意跨目录访问阻断或缺失目录恢复检测。现有目录初始化可能创建目录，不宣称缺目录时一定拒绝恢复。TaskSpace 没有新增回告目的地；普通 Conversation 原有回告保持。完整 Backend 最终集成复跑及其他测试结果按实际报告继续补充，不代表已部署。
+
+## 触发任务的跟进
+
+平台 Hook 与定时触发是独立于真人会话的授权入口。已受理的真实 trigger event、employee、binding version 与 task space 决定后续工具范围。创建独立跟进任务、创建/查询/取消跟进定时计划沿用该空间与触发器（不是新增平台触发器配置），每次到期创建自己的任务卡及执行会话，并继承源执行合法配置与已批准通知范围。跨空间、跨触发器、撤销权限或归档后不能借用 ID 绕过检查。会话来源的计划仍使用原对话及其授权主体，不与平台触发计划混合。

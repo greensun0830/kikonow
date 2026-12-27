@@ -196,7 +196,7 @@ func (s *Server) logHarnessConfigTimings(ctx context.Context, inputID, sessionID
 func (s *Server) resolveHarnessModel(ctx context.Context, actor string, v *service.HarnessConfig) (int, error) {
 	// A trigger report has no human speaker. Only the running report can
 	// request the model configured for this chat. Do not grant tool access.
-	if v.Mode == "chat" && v.ReportOnly && actor == "" {
+	if v.Mode == "chat" && v.ReportOnly && actor == "" && v.TriggerID == "" {
 		ctx = platform.WithAdmittedChatInput(ctx, v.InputID)
 	}
 	if s.ResolveModelKey == nil {
@@ -269,12 +269,9 @@ func (s *Server) signHarnessToolCredentials(ctx context.Context, actor, inputID 
 			return err
 		}
 	}
-	if nativeTurnScopedHarness(v.Configuration.Harness) && !v.ReportOnly && !v.ConfirmationOnly &&
+	if nativeTurnScopedHarness(v.Configuration.Harness) && !v.ConfirmationOnly &&
 		(v.CardToken != "" || v.CardBoundaryCorrection) {
 		profile := v.Mode
-		if v.CardBoundaryCorrection {
-			profile = "correction-" + profile
-		}
 		if v.HumanToolsToken == "" {
 			var err error
 			if v.HumanToolsToken, err = service.SignHumanRuntime(s.EngineToken, v.InputID, id); err != nil {
@@ -291,7 +288,7 @@ func (s *Server) signHarnessToolCredentials(ctx context.Context, actor, inputID 
 			return err
 		}
 	}
-	if !v.ReportOnly && !v.ConfirmationOnly && s.AssistantToolAllowed != nil {
+	if !v.ConfirmationOnly && s.AssistantToolAllowed != nil {
 		return s.assistantCredential(ctx, v, actor, id)
 	}
 	return nil
@@ -348,7 +345,7 @@ func (s *Server) signChatCredentials(v *service.HarnessConfig, input string, id 
 	grant := service.ChatToolCatalogGrant{Identity: id, InputID: input, Family: service.ChatToolCatalogDelegation, Channel: v.ChatCatalogChannel, Group: v.ChatCatalogGroup, Fixed: v.FixedChatCatalog, Detail: v.TaskDetailCardEnabled}
 	v.ChatCatalogTaskCards = v.FixedChatCatalog
 	grant.TaskCards = v.ChatCatalogTaskCards
-	grant.CanStartSubSession = grant.TaskCards && v.SubSessions && v.CardToken != "" && !v.ConfirmationOnly && !v.ReportOnly
+	grant.CanStartSubSession = grant.TaskCards && v.SubSessions && v.CardToken != "" && !v.ConfirmationOnly
 	v.ChatDelegationCatalogToken, err = service.SignChatToolCatalog(s.EngineToken, grant)
 	if err == nil && (v.ChatCatalogPrivate || v.FixedChatCatalog) {
 		grant.Family = service.ChatToolCatalogHuman
@@ -371,7 +368,7 @@ func (s *Server) prepareKikoCLI(ctx context.Context, v *service.HarnessConfig, a
 }
 
 func (s *Server) signBusinessCredentials(v *service.HarnessConfig, id service.DelegationIdentity) error {
-	if v.ReportOnly || v.ConfirmationOnly {
+	if v.ConfirmationOnly {
 		return nil
 	}
 	return s.signContextCredentials(v, id)

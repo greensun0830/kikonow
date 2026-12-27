@@ -564,7 +564,7 @@ func testManagerRuntime(t *testing.T, mode string) {
 		if mode == "report" || mode == "bash-completion" || strings.HasPrefix(mode, "card-human") {
 			conversationPath += "/web-direct"
 			// Ordinary turns use the creator's default confirmation rule;
-			// the report advertises the same schemas without that credential.
+			// authorized reports reuse the originating scope; no new speaker is invented.
 		}
 		conversation = call("POST", conversationPath, map[string]any{"agent_id": agent.ID}, "")["id"].(string)
 		session = call("POST", base+"/sessions", map[string]any{"conversation_id": conversation, "mode": "chat", "input": map[string]string{"text": "remember amber"}}, "first")["id"].(string)

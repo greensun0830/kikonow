@@ -60,23 +60,9 @@ func (w *Worker) prepareConfiguration(ctx context.Context, current repository.Wo
 	if err := applyIsolatedGroupLane(&out, current, cfg, turn, native, temp); err != nil {
 		return out, "", err
 	}
-	if turn.Input.CorrectionOnly {
-		out.PlanOnly = true
-		// Pi takes the common instruction in its system prompt. Codex applies
-		// it once at the current turn, even if native history is resumed.
-		if !harnessOptions(cfg.Configuration.Harness).persistGroupNative {
-			out.Instruction += prompts.Text("turn/task-plan-only")
-		}
-		if cfg.HumanToolsToken != "" {
-			w.configureHumanTools(&out, turn, cfg, false)
-			out.HumanTools.ReapprovalOnly = true
-			out.HumanTools.Mode = "task" // The restricted adapter only exposes candidate lookup and reapproval.
-		}
-		return configurationSignature(out, cfg.APIKey)
-	}
-	if cfg.ReportOnly {
-		cfg.HumanMCPToken = ""
-		cfg.HumanToolsToken = ""
+	if turn.Input.CorrectionOnly && !harnessOptions(cfg.Configuration.Harness).persistGroupNative {
+		// A revision is a provenance/reminder, not a business-tool embargo.
+		out.Instruction += prompts.Text("turn/task-plan-only")
 	}
 	w.configureTurnHumanAndChatTools(&out, current, turn, cfg)
 	if cfg.EmployeeResourcesAllowed() {
@@ -85,7 +71,7 @@ func (w *Worker) prepareConfiguration(ctx context.Context, current repository.Wo
 		if err := w.configureEmployeeResources(ctx, &out, current, cfg); err != nil {
 			return out, "", err
 		}
-	} else if current.Mode == "chat" && !cfg.ReportOnly {
+	} else if current.Mode == "chat" {
 		if _, _, err := w.linkSkills(ctx, current, nil); err != nil {
 			return out, "", err
 		}
@@ -146,7 +132,7 @@ func (w *Worker) configureTurnHumanAndChatTools(out *preparedSession, current re
 			w.configureFixedChatWorkCatalogue(out, cfg)
 			w.configureFixedChatPolicy(out, current.SessionID)
 		}
-		if cfg.CardToken != "" && cfg.HumanToolsToken != "" && !cfg.ConfirmationOnly && !cfg.ReportOnly {
+		if cfg.CardToken != "" && cfg.HumanToolsToken != "" && !cfg.ConfirmationOnly {
 			out.HumanTools.CardConfirmationToken = cfg.HumanToolsToken
 			out.HumanTools.CardConfirmationURL = w.Backend.URL + "/api/internal/v1/sessions/" + cfg.SessionID + "/human-tools"
 		}
@@ -179,13 +165,13 @@ func (w *Worker) prepareRestrictedConfirmation(out preparedSession, input string
 }
 
 func (w *Worker) configureEmployeeContext(out *preparedSession, cfg integration.HarnessConfig) {
-	if cfg.EmployeeResourcesAllowed() && !cfg.ReportOnly && !cfg.ConfirmationOnly {
+	if cfg.EmployeeResourcesAllowed() && !cfg.ConfirmationOnly {
 		w.configureBusinessTools(out, cfg)
 	}
 }
 
 func configureBuiltin(out *preparedSession, cfg integration.HarnessConfig, endpoint integration.Endpoint) {
-	if cfg.Mode == "chat" && cfg.FixedChatCatalog && (cfg.ReportOnly || cfg.EmployeeResourcesAllowed() && endpoint.URL == "") {
+	if cfg.Mode == "chat" && cfg.FixedChatCatalog && cfg.EmployeeResourcesAllowed() && endpoint.URL == "" {
 		var catalogue struct {
 			Tools []harness.MCPDefinition `json:"tools"`
 		}
@@ -239,7 +225,7 @@ func (w *Worker) configureChatTurnMCP(out *preparedSession, input string, cfg in
 	out.HumanTools.Mode, out.HumanTools.Input = "chat", input
 	out.HumanTools.FixedChatCatalog = cfg.FixedChatCatalog
 	out.HumanTools.StableMCP = cfg.FixedChatCatalog
-	out.HumanTools.ReportOnly = cfg.ReportOnly
+	out.HumanTools.ReportOnly = false
 	if cfg.FixedChatCatalog && out.Directory != "" {
 		out.HumanTools.CataloguePath = filepath.Join(out.Directory, "mcp-schemas.json")
 	}
@@ -368,6 +354,7 @@ func (w *Worker) configureCardTools(out *preparedSession, cfg integration.Harnes
 	exposure := map[string]string{submit: "direct", "file_materialize": "direct", "task_card_get": "direct"}
 	if cfg.Mode == "task" {
 		exposure["save_artifact_to_task_card"] = "direct"
+		exposure["task_card_create"] = "direct"
 		out.RelayServers["task_cards"] = harness.RelayServer{URL: url + "?profile=task", ToolExposure: exposure}
 		out.RelayHeaders["task_cards"] = headers
 		return
@@ -407,7 +394,7 @@ func (w *Worker) configureBusinessTools(out *preparedSession, cfg integration.Ha
 	if cfg.CardToken != "" && !cfg.FixedChatCatalog {
 		w.configureCardTools(out, cfg)
 	}
-	if cfg.Mode == "task" && cfg.TaskProgressToken != "" && !cfg.ReportOnly {
+	if cfg.Mode == "task" && cfg.TaskProgressToken != "" {
 		out.RelayServers["task_progress"] = harness.RelayServer{URL: w.Backend.URL + "/mcp/task-progress?profile=task", ToolExposure: map[string]string{"task_card_update_progress": "direct"}}
 		out.RelayHeaders["task_progress"] = map[string]string{"Authorization": "Bearer " + cfg.TaskProgressToken, "X-Kiko-Progress-Input": out.HumanTools.Input}
 	}
@@ -417,7 +404,7 @@ func (w *Worker) configureConversationFiles(out *preparedSession, current reposi
 	if current.ConversationID != "" && !out.Model.Vision {
 		appendTaskInstruction(out, prompts.Text("turn/no-vision"))
 	}
-	if cfg.ReportOnly || cfg.ConfirmationOnly {
+	if cfg.ConfirmationOnly {
 		return
 	}
 	if current.Mode == "chat" && cfg.WorkMCPToken != "" && !cfg.FixedChatCatalog {
@@ -464,9 +451,6 @@ func (w *Worker) configureAssistantTurnMCP(out *preparedSession, input string, c
 	out.HumanToolsExtension = w.humanToolsExtension()
 	out.HumanTools.Mode, out.HumanTools.Input = cfg.Mode, input
 	out.HumanTools.StableMCP = cfg.Mode == "task"
-	if cfg.ReportOnly {
-		return
-	}
 	if cfg.AssistantToolSet == "demo" {
 		out.HumanTools.AssistantDemoToken = cfg.AssistantMCPToken
 	}

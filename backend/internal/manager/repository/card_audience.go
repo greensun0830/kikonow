@@ -41,7 +41,7 @@ const cardReader = ` JOIN manager_inputs i ON i.id=$3 AND i.workspace_id=k.works
 
 // lockWorkSource has already verified the admitted speaker. Group messages
 // never inherit a speaker's private read grant.
-const chatCanRead = `i.source_kind='user' AND k.card_title IS NOT NULL AND
+const chatCanRead = `(i.source_kind='user' OR manager_followup_chat_source(i.id) IS NOT NULL) AND k.card_title IS NOT NULL AND
  (CASE WHEN ` + legacyCard + ` OR aud.workspace_mcp THEN k.source_chat_session_id=i.session_id AND ` + channelCardOwner + `
  WHEN ` + privateChat + ` THEN ` + cardSpeaker + ` OR EXISTS(SELECT FROM manager_task_card_followers f WHERE f.task_id=k.id
  AND ((f.kind='user' AND f.subject_id=i.submitted_by) OR (f.kind='principal' AND f.subject_id=i.channel_principal_id)))

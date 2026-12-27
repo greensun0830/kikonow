@@ -49,7 +49,7 @@ func TestCLIGrantRestrictedToActiveInputAndPurpose(t *testing.T) {
 	if f.calls != 1 {
 		t.Fatalf("unexpected number of authorization checks %d", f.calls)
 	}
-	for _, restricted := range []service.HarnessConfig{{Mode: "chat", ChatExecution: true, ReportOnly: true}, {Mode: "task", WorkRole: "review"}, {Mode: "chat", ChatExecution: true, ConfirmationOnly: true}} {
+	for _, restricted := range []service.HarnessConfig{{Mode: "chat", ReportOnly: true}, {Mode: "task", WorkRole: "review"}, {Mode: "chat", ChatExecution: true, ConfirmationOnly: true}} {
 		restricted.InputID = input
 		restricted.Resources = cfg.Resources
 		if err := server.signResourceCredentials(&restricted, id); err != nil || restricted.CLIGrant != "" {

@@ -41,7 +41,15 @@ func InvokeCLI(ctx context.Context, d *manager.Delegation, id manager.Delegation
 	if !ok {
 		return failedToolResult(op, "dependency_unavailable", "委派服务暂时不可用", args, nil, catalog), http.StatusServiceUnavailable
 	}
-	scope, err := resolver.ConversationDelegationSource(ctx, id)
+	var scope manager.DelegationScope
+	var err error
+	if followup, ok := d.Store.(interface {
+		ScheduleDelegationSource(context.Context, manager.DelegationIdentity) (manager.DelegationScope, error)
+	}); ok {
+		scope, err = followup.ScheduleDelegationSource(ctx, id)
+	} else {
+		scope, err = resolver.ConversationDelegationSource(ctx, id)
+	}
 	if err != nil {
 		var failure *manager.Error
 		if errors.As(err, &failure) {
@@ -55,10 +63,7 @@ func InvokeCLI(ctx context.Context, d *manager.Delegation, id manager.Delegation
 		}
 		return failedToolResult(op, "unauthenticated", "执行授权不可用", args, err, catalog), http.StatusUnauthorized
 	}
-	if scope.ReportOnly {
-		return failedToolResult(op, "user_authorization_required", "当前输入没有调用此命令的授权", args, nil, catalog), http.StatusForbidden
-	}
-	out, err := d.CallAuthorizedModel(ctx, scope, op, args)
+	out, err := d.CallScheduleModel(ctx, scope, op, args)
 	if err == nil {
 		out, err = modelTaskResult(out, args.TaskID)
 	}

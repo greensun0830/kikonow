@@ -26,6 +26,8 @@ const chat = {
   'schedule.weekday.sat': '周六',
   'schedule.weekday.sun': '周日',
   'schedule.chatType.group': '群聊',
+  'schedule.channel.trigger': '平台触发',
+  'schedule.chatType.taskSpace': '任务空间',
   'schedule.chatType.direct': '私聊',
   'schedule.rule.once': '仅一次 · {time}',
   'schedule.rule.everyHours': '每隔 {interval} 小时',

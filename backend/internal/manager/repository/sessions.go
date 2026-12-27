@@ -226,9 +226,10 @@ func (s *Store) resolveSessionConversation(ctx context.Context, tx *sql.Tx, targ
 		return false, nil
 	}
 	var accepted, live bool
-	err := tx.QueryRowContext(ctx, `SELECT COALESCE(bool_or(i.chat_admission_snapshot IS NOT NULL),false),
- COALESCE(bool_or(manager_admitted_chat_input_live(i.id)),false)
+	err := tx.QueryRowContext(ctx, `SELECT COALESCE(bool_or(origin.chat_admission_snapshot IS NOT NULL),false),
+ COALESCE(bool_or(manager_admitted_chat_input_live(origin.id)),false)
  FROM manager_inputs i JOIN manager_sessions src ON src.id=i.session_id
+ LEFT JOIN manager_inputs origin ON origin.id=COALESCE(manager_admitted_chat_source(i.id),i.id)
  WHERE i.id=$1 AND src.id=$2 AND src.workspace_id=$3 AND src.conversation_id=$4
  AND COALESCE(i.submitted_by,i.channel_principal_id)::text=$5`,
 		target.SourceInputID, target.Source.SessionID, target.Workspace, target.Conversation, target.Actor).Scan(&accepted, &live)
@@ -387,8 +388,8 @@ func (t *sessionTx) Configuration(mode string) (service.Configuration, error) {
 		if t.target.Source != nil && t.target.SourceInputID != "" {
 			// The background continuation cannot expand or re-evaluate the
 			// source message's accepted ordinary capability scope.
-			err = t.tx.QueryRowContext(t.ctx, `SELECT i.chat_admission_snapshot FROM manager_inputs i
- JOIN manager_sessions s ON s.id=i.session_id WHERE i.id=$1 AND s.id=$2 AND s.agent_id=$3 AND s.workspace_id=$4`,
+			err = t.tx.QueryRowContext(t.ctx, `SELECT origin.chat_admission_snapshot FROM manager_inputs i
+ JOIN manager_sessions s ON s.id=i.session_id LEFT JOIN manager_inputs origin ON origin.id=COALESCE(manager_admitted_chat_source(i.id),i.id) WHERE i.id=$1 AND s.id=$2 AND s.agent_id=$3 AND s.workspace_id=$4`,
 				t.target.SourceInputID, t.target.Source.SessionID, t.state.AgentID, t.target.Workspace).Scan(&saved)
 			if err != nil {
 				return v, visibleError(err)

@@ -44,10 +44,9 @@ func TestFeishuCLIGrantPinsLiveBindingAndCredentialScope(t *testing.T) {
 			c.CLIGrant = "signed-grant"
 			c.Resources.CLIAccounts = []platform.RuntimeAccountPin{{PluginID: platform.CatalogID("plugin", "feishu-cli")}}
 		}},
-		{"report", func(c *service.HarnessConfig) { c.ReportOnly = true }},
+		{"report without execution authority", func(c *service.HarnessConfig) { c.ReportOnly = true; c.Mode = "chat"; c.ChatExecution = false }},
 		{"confirmation", func(c *service.HarnessConfig) { c.ConfirmationOnly = true }},
 		{"handoff", func(c *service.HarnessConfig) { c.Mode, c.WorkRole = "task", "assignee" }},
-		{"correction loan", func(c *service.HarnessConfig) { c.CardBoundaryCorrection = true }},
 		{"custom package", func(c *service.HarnessConfig) {
 			legacy := pin
 			legacy.ChannelDefault = false

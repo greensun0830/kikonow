@@ -202,13 +202,13 @@ func TestCorrectionPolicyAppearsOnceForEitherHarness(t *testing.T) {
 					work.TaskID = "task"
 				}
 				cfg := integration.HarnessConfig{SessionID: work.SessionID, WorkspaceID: work.WorkspaceID, AgentID: work.AgentID, Mode: mode, TaskID: work.TaskID, ConversationID: work.ConversationID,
-					HumanToolsToken: "revision-only"}
+					HumanToolsToken: "revision-only", CardToken: "card", ChatExecution: true}
 				cfg.Configuration.Harness, cfg.Configuration.Instruction = harness, "STABLE_POLICY"
 				prepared, _, err := engine.prepareConfiguration(t.Context(), work, repository.Turn{Input: input}, cfg, integration.Endpoint{})
 				if err != nil {
 					t.Fatal(err)
 				}
-				if !prepared.PlanOnly || !prepared.HumanTools.ReapprovalOnly || len(prepared.ChatMCP) != 0 || len(prepared.MCP) != 0 {
+				if prepared.PlanOnly || prepared.HumanTools.ReapprovalOnly {
 					t.Fatalf("restriction flags or tool boundaries changed: %#v", prepared)
 				}
 				instructions := prepared.Instruction

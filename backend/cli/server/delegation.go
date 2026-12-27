@@ -9,7 +9,7 @@ import (
 )
 
 func (s *Server) handleDelegation(ctx context.Context, cfg manager.HarnessConfig, grant Grant, action string, rawArgs []byte) (any, int) {
-	if cfg.Mode != "chat" || !cfg.EmployeeResourcesAllowed() || cfg.ReportOnly || cfg.ConfirmationOnly || cfg.CardBoundaryCorrection {
+	if !cfg.EmployeeResourcesAllowed() {
 		return errorBody("user_authorization_required", "当前会话轮次无权调用此命令"), http.StatusForbidden
 	}
 	var op string

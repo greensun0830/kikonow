@@ -14,8 +14,8 @@ func (s *Server) handleGroupHistory(ctx context.Context, cfg manager.HarnessConf
 	if s.GroupHistory == nil {
 		return errorBody("dependency_unavailable", "群历史服务未配置"), http.StatusServiceUnavailable
 	}
-	if !hasScope(grant.Scopes, ScopeGroupHistory) || !cfg.EmployeeResourcesAllowed() || cfg.ReportOnly || cfg.ConfirmationOnly ||
-		cfg.CardBoundaryCorrection || cfg.ConversationID == "" || cfg.TriggerID != "" {
+	if !hasScope(grant.Scopes, ScopeGroupHistory) || !cfg.EmployeeResourcesAllowed() || cfg.ConfirmationOnly ||
+		cfg.ConversationID == "" || cfg.TriggerID != "" {
 		return errorBody("group_history_forbidden", "当前轮次无权读取群历史"), http.StatusForbidden
 	}
 	var op string
@@ -57,8 +57,8 @@ func (s *Server) handleSpaceHistory(ctx context.Context, cfg manager.HarnessConf
 	if s.TaskSpaceHistory == nil {
 		return errorBody("dependency_unavailable", "任务空间历史服务未配置"), http.StatusServiceUnavailable
 	}
-	if !hasScope(grant.Scopes, ScopeSpaceHistory) || !cfg.EmployeeResourcesAllowed() || cfg.ReportOnly || cfg.ConfirmationOnly ||
-		cfg.CardBoundaryCorrection || !cfg.CardEnabled || cfg.Mode != "task" || cfg.TriggerID == "" || cfg.TaskSpaceID == "" || cfg.WorkAssignmentID != "" {
+	if !hasScope(grant.Scopes, ScopeSpaceHistory) || !cfg.EmployeeResourcesAllowed() || cfg.ConfirmationOnly ||
+		!cfg.CardEnabled || cfg.Mode != "task" || cfg.TriggerID == "" || cfg.TaskSpaceID == "" || cfg.WorkAssignmentID != "" {
 		return errorBody("task_space_history_forbidden", "当前轮次无权访问任务空间历史"), http.StatusForbidden
 	}
 	decode := func(dst any) error {

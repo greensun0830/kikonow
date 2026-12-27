@@ -28,6 +28,8 @@ const chat: Record<keyof typeof zh, string> = {
   'schedule.weekday.sat': 'Sat',
   'schedule.weekday.sun': 'Sun',
   'schedule.chatType.group': 'Group chat',
+  'schedule.channel.trigger': 'Platform trigger',
+  'schedule.chatType.taskSpace': 'Task space',
   'schedule.chatType.direct': 'Direct chat',
   'schedule.rule.once': 'Once · {time}',
   'schedule.rule.everyHours': 'Every {interval} hours',

@@ -166,7 +166,7 @@ func resumeProcessCompletion(ctx context.Context, tx *sql.Tx, session string, c 
  AND i.seq>s.stop_input_seq AND s.stop_revision=s.applied_stop_revision AND t.status<>'canceled'
  AND manager_execution_epoch_matches(i.id,a.admission_epoch)
  AND i.work_assignment_id IS NULL AND i.notification_id IS NULL AND NOT i.retired_legacy_work
- AND NOT EXISTS(SELECT FROM manager_human_requests h WHERE h.id=i.human_request_id AND h.state='revised')`,
+`,
 		c.OriginTurnID, session).Scan(&src.workspace, &src.conversation, &src.input, &src.status, &chat, &src.group)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil // No continuation authority; the receipt is still retained.
@@ -227,8 +227,9 @@ func bindProcessCompletionCard(ctx context.Context, tx *sql.Tx, src *processComp
 	}
 	err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT FROM manager_task_card_handoffs WHERE task_id=$1 AND state IN ('preparing','safe'))
  OR EXISTS(SELECT FROM manager_human_requests h WHERE h.card_task_id=$1 AND h.card_gate_released_at IS NULL
+ AND h.id IS DISTINCT FROM manager_correction_request($2)
  AND (h.state IN ('preparing','pending','blocked','revised') OR (h.state='approved' AND EXISTS(
- SELECT FROM manager_inputs q WHERE q.id=h.resume_input_id AND q.status IN ('queued','started')))))`, src.card.ID).Scan(&wait)
+ SELECT FROM manager_inputs q WHERE q.id=h.resume_input_id AND q.status IN ('queued','started')))))`, src.card.ID, src.input).Scan(&wait)
 	return true, wait, err
 }
 

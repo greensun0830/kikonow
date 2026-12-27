@@ -12,7 +12,7 @@ func (s *Server) handleEmployee(ctx context.Context, cfg manager.HarnessConfig, 
 	if s.EmployeeTools == nil {
 		return errorBody("employee_management_unavailable", "员工管理服务未配置"), http.StatusServiceUnavailable
 	}
-	if !cfg.EmployeeResourcesAllowed() || cfg.ReportOnly || cfg.ConfirmationOnly || cfg.CardBoundaryCorrection ||
+	if !cfg.EmployeeResourcesAllowed() || cfg.ConfirmationOnly ||
 		!cfg.EmployeeManagementEligible || actor == "" || (cfg.Mode == "task" && cfg.WorkRole != "" && cfg.WorkRole != "ordinary") {
 		return errorBody("employee_management_forbidden", "当前轮次无员工管理权限"), http.StatusForbidden
 	}

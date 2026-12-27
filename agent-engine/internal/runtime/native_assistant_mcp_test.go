@@ -15,9 +15,9 @@ func TestNativeAssistantToolsFollowManagerGrant(t *testing.T) {
 		wantDemo                    bool
 	}{
 		{name: "ordinary", wantDemo: true},
-		{name: "report", report: true},
+		{name: "report", report: true, wantDemo: true},
 		{name: "confirmation", confirm: true},
-		{name: "correction", correction: true},
+		{name: "correction", correction: true, wantDemo: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			servers := map[string]codexlab.MCPServer{}

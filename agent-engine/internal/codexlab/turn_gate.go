@@ -55,6 +55,7 @@ func boundaryKind(server, tool string) string {
 // The Manager receipt supplies the card affected by the accepted operation.
 // A model-provided target is only a selector for Manager authorization; it
 // cannot widen access to the original card or unlock an implicit target.
+// A known card receipt no longer denies unrelated ordinary tools.
 func allowedAfterBoundary(receipt BoundaryReceipt, server, tool string, args json.RawMessage) bool {
 	anotherCard := func() bool {
 		if !validBoundaryID(receipt.CardID) {
@@ -82,7 +83,7 @@ func allowedAfterBoundary(receipt BoundaryReceipt, server, tool string, args jso
 	case "kiko_card_boundary":
 		return tool == "task_card_confirmation_list_candidates" || tool == "task_card_confirmation_replace"
 	}
-	return false
+	return validBoundaryID(receipt.CardID) && boundaryKind(server, tool) == ""
 }
 
 func (g *TurnGate) admit(server, tool string, args json.RawMessage) (*boundaryCall, func(), bool) {

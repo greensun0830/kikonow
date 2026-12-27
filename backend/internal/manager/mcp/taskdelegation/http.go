@@ -222,7 +222,7 @@ func authorizeToolAccess(ctx context.Context, r *http.Request, d *manager.Delega
 		}
 		var err error
 		a.scope, err = d.Authorize(ctx, token)
-		a.report = a.report || a.scope.ReportOnly
+
 		a.chatAudience = chatAudience{channel: a.scope.Channel != nil, group: a.scope.Group}
 		a.taskDetail = a.channel && a.stable && r.URL.Query().Get("task_detail") == "enabled" && a.scope.InputID != ""
 		a.taskCards = err == nil && !a.report && (a.channel || !a.group) && r.URL.Query().Get("task_cards") == "enabled"
@@ -301,7 +301,7 @@ func authorizeConversationCatalog(ctx context.Context, r *http.Request, d *manag
 		a.denial = &manager.Error{Code: "user_authorization_required", Status: 403, Message: "当前消息已不可执行此操作，不需要重新登录渠道。"}
 		return a, nil
 	}
-	a.schemaOnly, a.report = false, a.scope.ReportOnly
+	a.schemaOnly = false
 	if err != nil || !manager.ValidID(a.scope.InputID) || a.scope.InputID != a.scope.Identity.InputID || (a.scope.Channel != nil) != grant.Channel || a.scope.Group != grant.Group {
 		return a, errors.New("execution authority unavailable")
 	}

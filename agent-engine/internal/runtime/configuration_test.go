@@ -65,30 +65,30 @@ func TestTaskMCPInputCredentialsDoNotReplacePi(t *testing.T) {
 	}
 }
 
-func TestCorrectionConfigurationOnlyCarriesHumanReviewTools(t *testing.T) {
+func TestCorrectionConfigurationRetainsAuthorizedTools(t *testing.T) {
 	t.Setenv("KIKO_RUNTIME_TEMP_ROOT", t.TempDir())
 	w := Worker{Root: t.TempDir(), Backend: &integration.Backend{URL: "http://manager.invalid"}}
 	current := repository.Work{Assignment: repository.Assignment{SessionID: NewID()}, WorkspaceID: "workspace", AgentID: "employee", Mode: "task", TaskID: "task", ConversationID: "conversation"}
 	for _, role := range []string{"ordinary", "assignee", "review"} {
 		cfg := integration.HarnessConfig{SessionID: current.SessionID, WorkspaceID: current.WorkspaceID, AgentID: current.AgentID, Mode: current.Mode, TaskID: current.TaskID, ConversationID: current.ConversationID,
-			HumanMCPToken: "human-mcp", HumanToolsToken: "human-local", WorkRole: role, WorkMCPToken: "work-mcp", CapabilityToken: "capability"}
+			HumanMCPToken: "human-mcp", HumanToolsToken: "human-local", CardToken: "card", WorkRole: role, WorkMCPToken: "work-mcp", CapabilityToken: "capability"}
 		turn := repository.Turn{Input: repository.Input{ID: "correction", CorrectionOnly: true}}
 		out, signature, e := w.prepareConfiguration(t.Context(), current, turn, cfg, integration.Endpoint{URL: "http://runner.invalid", Token: "builtin"})
-		if e != nil || signature == "" || !out.PlanOnly || len(out.MCP) != 0 || len(out.Skills) != 0 || out.PolicyExtension != "" || out.HumanToolsExtension == "" {
+		if e != nil || signature == "" || out.PlanOnly || len(out.MCP) == 0 || out.HumanToolsExtension == "" {
 			t.Fatalf("role %s exposed unneeded capabilities: err=%v", role, e)
 		}
 		if out.HumanTools.Token != cfg.HumanToolsToken || out.HumanTools.Input != turn.Input.ID ||
-			out.HumanTools.Mode != "task" || !out.HumanTools.ReapprovalOnly || out.HumanTools.RecipientsMCP {
-			t.Fatalf("role %s did not use only input-scoped review tools", role)
+			out.HumanTools.Mode != "task" || out.HumanTools.ReapprovalOnly || !out.HumanTools.RecipientsMCP {
+			t.Fatalf("role %s did not preserve input-scoped confirmation and ordinary tools", role)
 		}
 	}
 }
 
-func TestReportChatOnlyUsesSelectionEndpoint(t *testing.T) {
+func TestReportChatRespectsLiveAuthority(t *testing.T) {
 	t.Setenv("KIKO_RUNTIME_TEMP_ROOT", t.TempDir())
 	w := Worker{Root: t.TempDir(), Backend: &integration.Backend{URL: "http://manager.invalid"}}
 	chat := repository.Work{Assignment: repository.Assignment{SessionID: NewID()}, WorkspaceID: "w", AgentID: "a", ConversationID: "conv", Mode: "chat"}
-	cfg := integration.HarnessConfig{WorkspaceID: "w", AgentID: "a", SessionID: chat.SessionID, ConversationID: "conv", Mode: "chat", ReportOnly: true, DelegationToken: "chat-scope", HumanToolsToken: "human", HumanMCPToken: "human"}
+	cfg := integration.HarnessConfig{WorkspaceID: "w", AgentID: "a", SessionID: chat.SessionID, ConversationID: "conv", Mode: "chat", ReportOnly: true, DelegationToken: "chat-scope"}
 	turn := repository.Turn{Input: repository.Input{ID: "report"}}
 	out, _, err := w.prepareConfiguration(t.Context(), chat, turn, cfg, integration.Endpoint{URL: "http://runner.invalid", Token: "runner"})
 	if err != nil {
@@ -138,7 +138,7 @@ func TestChatEmployeeResourcesFollowTurnScope(t *testing.T) {
 		}
 		_, builtin := out.ChatMCP["builtin"]
 		_, plugin := out.ChatMCP["plugin_docs"]
-		ordinary := mode == "ordinary"
+		ordinary := mode != "confirmation"
 		if builtin != ordinary || plugin != ordinary || (out.HumanTools.CapabilityToken != "") != ordinary || (out.PolicyExtension != "") != ordinary || len(out.RelayServers) != 0 {
 			t.Fatalf("incorrect %s tool scope: builtin=%t plugin=%t policy=%t", mode, builtin, plugin, out.PolicyExtension != "")
 		}
@@ -190,7 +190,7 @@ func TestAttachmentToolUsesStableAssignmentCredentialForConversationTasks(t *tes
 				cc.AttachmentToken = ""
 			}
 			out, _, e := w.prepareConfiguration(t.Context(), wc, repository.Turn{Input: input}, cc, integration.Endpoint{})
-			if _, visible := out.MCP[attachmentMCPServer]; e != nil || visible {
+			if _, visible := out.MCP[attachmentMCPServer]; e != nil || visible != (scenario == "report" || scenario == "correction") {
 				t.Fatal("attachment tool exposed outside regular conversation task", e)
 			}
 		})
@@ -212,7 +212,7 @@ func TestChatBusinessToolsRotateAtTheTurnBoundary(t *testing.T) {
 		}
 		for server, tool := range map[string]string{"input_attachments": "file_materialize", "artifacts": "save_artifact_to_task_card"} {
 			spec, ok := out.ChatMCP[server]
-			if ok != (kind == "ordinary") || (ok && !slices.Contains(spec.RequiredTools, tool)) {
+			if ok != (kind != "confirmation") || (ok && !slices.Contains(spec.RequiredTools, tool)) {
 				t.Errorf("%s %s: %+v", kind, server, spec)
 			}
 		}
@@ -247,7 +247,7 @@ func TestStableChatCatalogKeepsCredentialsSeparate(t *testing.T) {
 		report, private         bool
 	}{
 		{name: "private", delegation: "delegate-live", human: "human-live", private: true},
-		{name: "report", delegation: "delegate-live", human: "human-catalog", report: true, private: true},
+		{name: "report", delegation: "delegate-live", human: "human-live", report: true, private: true},
 		{name: "confirmation-only", delegation: "delegate-catalog", human: "human-live", private: true},
 		{name: "group", delegation: "delegate-live"},
 	} {
@@ -318,7 +318,7 @@ func TestNegotiatedTaskVocabulary(t *testing.T) {
 		out.RelayHeaders = map[string]map[string]string{}
 		w.configureCardTools(&out, cfg)
 		tools := out.RelayServers["task_cards"].ToolExposure
-		if len(tools) != 4 || tools["save_artifact_to_task_card"] != "direct" || tools["file_materialize"] != "direct" || tools["reply_now"] != "" || tools["task_card_get"] != "direct" || tools["task_card_supplement"] != "" || tools["task_card_stop"] != "" || tools["task_card_submit_result"] != "direct" || tools["finish_task"] != "" {
+		if len(tools) != 5 || tools["task_card_create"] != "direct" || tools["save_artifact_to_task_card"] != "direct" || tools["file_materialize"] != "direct" || tools["reply_now"] != "" || tools["task_card_get"] != "direct" || tools["task_card_supplement"] != "" || tools["task_card_stop"] != "" || tools["task_card_submit_result"] != "direct" || tools["finish_task"] != "" {
 			t.Fatalf("wrong worker vocabulary for modern=%v: %v", modern, tools)
 		}
 	}
@@ -428,9 +428,7 @@ func TestAssistantTurnCredentialsDoNotReplacePi(t *testing.T) {
 			t.Fatal("static Pi config contains assistant demo")
 		}
 		demo := step.demo
-		if step.report {
-			demo = ""
-		}
+
 		if out.HumanTools.Mode != "task" || out.HumanTools.Input != step.input || out.HumanTools.AssistantDemoToken != demo {
 			t.Fatalf("%s: wrong per-turn Assistant authorization", step.input)
 		}
@@ -440,7 +438,7 @@ func TestAssistantTurnCredentialsDoNotReplacePi(t *testing.T) {
 	}
 }
 
-func TestAssistantTurnCredentialsNotExposedToChatOrCorrection(t *testing.T) {
+func TestAssistantTurnCredentialsFollowCorrectionAuthority(t *testing.T) {
 	t.Setenv("KIKO_RUNTIME_TEMP_ROOT", t.TempDir())
 	worker := Worker{Root: t.TempDir(), Backend: &integration.Backend{URL: "http://manager.invalid"}}
 	for _, mode := range []string{"task", "chat"} {
@@ -450,7 +448,7 @@ func TestAssistantTurnCredentialsNotExposedToChatOrCorrection(t *testing.T) {
 			HumanToolsToken: "fixture-human"}
 		turn := repository.Turn{Input: repository.Input{ID: "bound-input", CorrectionOnly: mode == "task"}}
 		out, _, err := worker.prepareConfiguration(t.Context(), current, turn, cfg, integration.Endpoint{})
-		if err != nil || out.HumanTools.AssistantDemoToken != "" || out.HumanTools.AssistantMCPBaseURL != "" {
+		if err != nil || (out.HumanTools.AssistantDemoToken != "") != (mode == "task") || (out.HumanTools.AssistantMCPBaseURL != "") != (mode == "task") {
 			t.Fatalf("%s: Assistant authorization escaped ordinary task scope: %v", mode, err)
 		}
 	}
@@ -491,11 +489,7 @@ func TestChatSignatureOnlyChangesForStartupConfiguration(t *testing.T) {
 		}
 		prior = signature
 		human := out.ChatMCP[humanMCPServer]
-		if cfg.ReportOnly {
-			if human.Headers["Authorization"] != "" || human.Headers["X-Kiko-Catalog-Input"] != input || !strings.Contains(out.ChatMCP["task_delegation"].URL, "profile=conversation") {
-				t.Fatal("wrong report permissions")
-			}
-		} else if human.Headers["Authorization"] != "Bearer human-"+input || human.Headers["X-Kiko-Human-Input"] != input {
+		if human.Headers["Authorization"] != "Bearer human-"+input || human.Headers["X-Kiko-Human-Input"] != input {
 			t.Fatal("wrong human credentials")
 		}
 	}
@@ -536,8 +530,8 @@ func TestTaskSignatureSeparatesRoundGrantsFromStartupModes(t *testing.T) {
 		t.Fatal("retired work role changed current tool definitions", err)
 	}
 	correction, signature, err := w.prepareConfiguration(t.Context(), work, repository.Turn{Input: repository.Input{ID: "correction", CorrectionOnly: true}}, cfg, integration.Endpoint{})
-	if err != nil || signature == original || signature == reviewSignature || !correction.PlanOnly || len(correction.ChatMCP) != 0 || len(correction.RelayServers) != 0 {
-		t.Fatal("correction-only must replace Pi with its restricted configuration", err)
+	if err != nil || signature == original || signature == reviewSignature || correction.PlanOnly || len(correction.RelayServers) == 0 {
+		t.Fatal("revision policy must not remove ordinary task tools", err)
 	}
 }
 

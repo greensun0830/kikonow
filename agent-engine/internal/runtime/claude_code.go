@@ -47,17 +47,14 @@ func (c *bridgedClaudeCode) settleTools(ctx context.Context) (toolSettlement, er
 
 func (w *Worker) planClaudeCode(current repository.Work, turn repository.Turn, cfg integration.HarnessConfig,
 	endpoint *integration.Endpoint, config preparedSession, lane groupNativeLane) (turnLaunch, error) {
-	if cfg.WorkRole == "assignee" || cfg.WorkRole == "review" || turn.Input.CorrectionOnly && cfg.CardBoundaryMCPToken == "" {
+	if cfg.WorkRole == "assignee" || cfg.WorkRole == "review" {
 		return turnLaunch{}, errors.New("this execution scope is not supported by Claude Code")
 	}
 	if !cfg.EmployeeResourcesAllowed() {
 		*endpoint = integration.Endpoint{}
 	}
 	servers := labServers(config.SessionConfig, *endpoint, w.Backend.URL,
-		current.Mode == "chat" && cfg.SubSessions && cfg.CardToken != "" && !cfg.ReportOnly)
-	if turn.Input.CorrectionOnly {
-		servers = map[string]codexlab.MCPServer{}
-	}
+		current.Mode == "chat" && cfg.SubSessions && cfg.CardToken != "")
 	configureClaudeRunner(servers)
 	configureCodexBoundaries(servers, cfg, turn, w.Backend.URL)
 	configureNativeAssistantServers(servers, cfg, turn, w.Backend.URL)
@@ -66,7 +63,7 @@ func (w *Worker) planClaudeCode(current repository.Work, turn repository.Turn, c
 	if err != nil {
 		return turnLaunch{}, err
 	}
-	if current.CardHandoffExecution && !turn.Input.CorrectionOnly {
+	if current.CardHandoffExecution {
 		if err = requireCodexHandoffCardTools(servers); err != nil {
 			return turnLaunch{}, err
 		}
@@ -104,7 +101,7 @@ func (w *Worker) planClaudeCode(current repository.Work, turn repository.Turn, c
 		signature:              NewID(), // one native binding window per input
 		nativeRuntimeDirectory: runtimeDir,
 		humanBoundary:          cfg.CardBoundaryMCPToken != "",
-		workBoundary:           cfg.CardBoundaryMCPToken != "" && !turn.Input.CorrectionOnly,
+		workBoundary:           cfg.CardBoundaryMCPToken != "",
 		allowCommentary:        cfg.EmployeeResourcesAllowed() && (turn.Input.PrincipalType == "web" || turn.Input.PrincipalType == "channel"),
 		start: func(ctx context.Context, nativeID string, _ *harness.StartupTimings) (harness.Client, error) {
 			return w.startClaudeCode(ctx, current, cfg, runtimeDir, nativeID, instruction, servers, lane, ephemeral)

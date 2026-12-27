@@ -496,12 +496,9 @@ export default function humanTools(pi) {
       }, {executionMode:"sequential"});
   }
 
-  // Unscoped Runner and remote tools do not yet carry a trusted card ID.
-  // Allow only Manager operations that re-authorize an explicit card scope.
-  const cardScopedTool = (event) =>
-    /^(?:mcp__task_cards__(?:task_card_(?:get|list|create|submit_result|supplement|stop)|save_artifact_to_task_card|file_materialize)|mcp__task_progress__task_card_update_progress|mcp__artifacts__save_artifact_to_task_card)$/.test(event.toolName) ||
-    [replaceAskName, "task_card_confirmation_list_candidates"].includes(event.toolName);
-  const cardBoundaryReason = "未绑定任务卡的操作暂不可用。可回复用户，或用明确的任务卡工具继续其他工作。";
+  // Only a second terminal intent is incompatible with a known card receipt.
+  // Manager checks the actual card state; ordinary tools retain authorization.
+  const cardBoundaryReason = "本轮已受理一个任务卡确认或交接，请先结束本轮，再发起下一次确认或交接。";
   if (mode === "chat") {
     const managed = new Set();
     const transport = initial.stable_mcp ? turnMCPTransport(initial.catalogue_path) : undefined;
@@ -526,7 +523,7 @@ export default function humanTools(pi) {
       if (current?.card_confirmation_token && (calls.length > 1 || (calls.length === 1 && event.toolName !== calls[0].name))) {
         return {block: true, reason: current?.terminal_batch_notice ?? initial.terminal_batch_notice ?? ""};
       }
-      if (cardBoundary && !cardScopedTool(event)) return {block: true, reason: cardBoundaryReason};
+      if (cardBoundary && exclusive.has(event.toolName)) return {block: true, reason: cardBoundaryReason};
       return transport?.attach(event);
     });
     pi.on("before_agent_start", async (_event, ctx) => {
@@ -680,7 +677,7 @@ export default function humanTools(pi) {
     if (boundaries.length > 1 || (boundaries.length === 1 && event.toolName !== boundaries[0].name)) {
       return {block: true, reason: roundConfig?.terminal_batch_notice ?? initial.terminal_batch_notice ?? ""};
     }
-    if (cardBoundary && !cardScopedTool(event)) return {block: true, reason: cardBoundaryReason};
+    if (cardBoundary && exclusive.has(event.toolName)) return {block: true, reason: cardBoundaryReason};
     return transport?.attach(event);
   });
   pi.on("before_provider_request", (_event, ctx) => {

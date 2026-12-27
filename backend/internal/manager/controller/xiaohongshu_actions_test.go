@@ -171,7 +171,7 @@ func TestXiaohongshuOnlyAuthorizedTaskBindings(t *testing.T) {
 	if !xiaohongshuExecution(cfg) {
 		t.Fatal("authorized ordinary chat not admitted")
 	}
-	for _, cfg := range []manager.HarnessConfig{{Mode: "chat"}, {Mode: "task", ReportOnly: true}, {Mode: "task", ConfirmationOnly: true}} {
+	for _, cfg := range []manager.HarnessConfig{{Mode: "chat"}, {Mode: "chat", ReportOnly: true}, {Mode: "task", ConfirmationOnly: true}} {
 		cfg.Configuration.Capabilities = &platform.ExecutionCapabilities{Packages: packs}
 		if xiaohongshuExecution(cfg) {
 			t.Fatalf("out-of-scope task mode %#v", cfg)

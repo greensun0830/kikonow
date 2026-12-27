@@ -62,7 +62,7 @@ func lockWorkSource(ctx context.Context, tx *sql.Tx, scoped service.WorkScope) (
  WHERE s.id=$1 AND s.engine_id=$2 AND s.assignment_id=$3 AND s.generation=$4 AND i.id=$5
  AND t.assignment_id=$3 AND t.generation=$4 AND t.status='running' AND i.status='started'
  AND (s.mode='task' OR (s.mode='chat' AND i.source_kind='user' AND i.trigger_agent_loop
- AND NOT EXISTS(SELECT FROM manager_human_chat_inputs x WHERE x.input_id=i.id)) OR `+webCardCommentInput+` OR `+processCompletionCardInput+` OR `+approvedCardWorkInput+`) AND s.lifecycle='active' AND COALESCE(c.lifecycle,p.lifecycle)='active'
+ AND NOT EXISTS(SELECT FROM manager_human_chat_inputs x WHERE x.input_id=i.id)) OR `+webCardCommentInput+` OR `+processCompletionCardInput+` OR `+approvedCardWorkInput+` OR (s.mode='chat' AND (manager_followup_chat_source(i.id) IS NOT NULL OR i.notification_id IS NOT NULL AND i.source_kind='task_report') AND NOT EXISTS(SELECT FROM manager_human_chat_inputs x WHERE x.input_id=i.id))) AND s.lifecycle='active' AND COALESCE(c.lifecycle,p.lifecycle)='active'
  AND s.stop_revision=s.applied_stop_revision AND a.enabled AND manager_execution_epoch_matches(i.id,a.admission_epoch)
  AND manager_runtime_input_actor_allowed(i.id) FOR UPDATE OF s`, id.SessionID, id.EngineID, id.AssignmentID, id.Generation, scoped.InputID).
 		Scan(&v.workspace, &v.agent, &v.turn, &v.stopRev, &v.authority, &v.assignment, &v.submission, &v.focusedCard, &v.role)
@@ -137,6 +137,17 @@ func (s *Store) WorkTool(ctx context.Context, scope service.WorkScope, op string
 	if err = prepareWorkToolScope(ctx, tx, src, op, &arg); err != nil {
 		return nil, err
 	}
+	background, err := backgroundCardCreation(ctx, tx, src, op)
+	if err != nil {
+		return nil, err
+	}
+	if background {
+		out, err := s.createBackgroundCard(ctx, tx, src, scope, arg)
+		if err != nil {
+			return nil, err
+		}
+		return out, commit()
+	}
 	if src.focusedCard != "" {
 		if arg.TaskID != src.focusedCard {
 			return nil, cardConflict()
@@ -176,6 +187,23 @@ func (s *Store) WorkTool(ctx context.Context, scope service.WorkScope, op string
 		return s.publishArtifactWorkTool(ctx, tx, src, arg, commit)
 	}
 	return nil, service.Fail("invalid_work_operation", 400, "任务卡工具操作无效")
+}
+
+// A trigger report has no human speaker and its source-space path creates
+// a real independent background execution instead of an inline chat card.
+func backgroundCardCreation(ctx context.Context, tx *sql.Tx, src workSource, op string) (bool, error) {
+	if op != "create_task" {
+		return false, nil
+	}
+	if src.role == "ordinary" {
+		return true, nil
+	}
+	if src.role != "chat" {
+		return false, nil
+	}
+	var triggerReport bool
+	err := tx.QueryRowContext(ctx, `SELECT notification_id IS NOT NULL AND source_kind='task_report' FROM manager_inputs WHERE id=$1`, src.input).Scan(&triggerReport)
+	return triggerReport, err
 }
 
 func normalizeCardArgs(op string, arg *service.WorkArguments) error {

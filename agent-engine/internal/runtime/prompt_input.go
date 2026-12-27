@@ -11,7 +11,7 @@ import (
 )
 
 // Report source is already labelled by the platform. Preserve the input
-// and any admitted history; the trusted report flag still controls tools.
+// and any admitted history; the trusted report flag marks the source without changing its body.
 func renderPromptInput(work repository.Work, cfg integration.HarnessConfig, input repository.Input) string {
 	text := input.Text
 	// New trigger tasks already put their full event and instruction in the
@@ -76,7 +76,7 @@ func cardBusinessSpace(raw string) string {
 // Snapshot once for this root input. Tool continuations share the same
 // relative time anchor, and no user text or native history is modified.
 func chatScheduleClock(work repository.Work, cfg integration.HarnessConfig, now time.Time) string {
-	if work.Mode != "chat" || cfg.ReportOnly || cfg.ConfirmationOnly {
+	if cfg.ConfirmationOnly || cfg.ReportOnly && !cfg.EmployeeResourcesAllowed() || work.Mode != "chat" && !cfg.HasKikoCLIScope("schedule") {
 		return ""
 	}
 	zone := cfg.ScheduleTimezone

@@ -24,6 +24,7 @@ type reportReminderCalls struct {
 	mu                       sync.Mutex
 	ordinary, report, quoted []runtimeRequest
 	calledSchedule           bool
+	calledReportSchedule     bool
 }
 
 // Pi serializes model-bound user content as OpenAI text blocks, not a single string.
@@ -178,6 +179,9 @@ func (c *reportReminderCalls) assertProviderRequests(t *testing.T, persisted, qu
 	t.Helper()
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if !c.calledReportSchedule {
+		t.Fatal("did not observe real report schedule list receipt")
+	}
 	if len(c.ordinary) != 1 || len(c.report) != 1 || len(c.quoted) != 1 {
 		t.Fatalf("wanted one provider request per scenario; ordinary=%d report=%d quoted=%d", len(c.ordinary), len(c.report), len(c.quoted))
 	}
@@ -228,7 +232,7 @@ func (c *reportReminderCalls) assertProviderRequests(t *testing.T, persisted, qu
 	// current-turn projection carries the authorized schedule command instead.
 	if strings.Contains(ordinarySystem, "kiko schedule") ||
 		!strings.Contains(ordinaryReminder, "kiko schedule") ||
-		!strings.Contains(quotedReminder, "kiko schedule") {
+		!strings.Contains(quotedReminder, "kiko schedule") || !strings.Contains(reportReminder, "kiko schedule") {
 		t.Error("managed schedule CLI hint must be projected on each authorized user turn, not the stable prompt")
 	}
 	for name, instructions := range map[string][]string{
@@ -241,8 +245,8 @@ func (c *reportReminderCalls) assertProviderRequests(t *testing.T, persisted, qu
 		}
 	}
 	reportUser := reminderText(report.Messages[len(report.Messages)-1].Content)
-	if reportReminder != "" || reportUser != persisted || strings.Contains(reportUser, "<system-reminder>") || strings.Count(reportUser, "[系统消息]") != 1 {
-		t.Fatalf("provider received a changed, reminded, or double-labelled report: reminder=%q body=%q", reportReminder, reportUser)
+	if !runtimeHasCurrentChatClock(reportReminder) || reportUser != persisted || strings.Contains(reportUser, "<system-reminder>") || strings.Count(reportUser, "[系统消息]") != 1 {
+		t.Fatalf("provider received a changed or double-labelled report, or lacked the authorized transient clock: reminder=%q body=%q", reportReminder, reportUser)
 	}
 	ordinaryUser := reminderText(ordinary.Messages[len(ordinary.Messages)-1].Content)
 	if ordinaryUser != "remember amber" || strings.Count(ordinaryReminder, "<system-reminder>") != 1 || !runtimeHasCurrentChatClock(ordinaryReminder) {
@@ -250,7 +254,7 @@ func (c *reportReminderCalls) assertProviderRequests(t *testing.T, persisted, qu
 	}
 	wire := reminderText(quoted.Messages[len(quoted.Messages)-1].Content)
 	if wire != quote || strings.Count(quotedReminder, "<system-reminder>") != 1 || !runtimeHasCurrentChatClock(quotedReminder) {
-		t.Fatalf("user quotation must retain its body; only ordinary turns have a projected clock: reminder=%q body=%q", quotedReminder, wire)
+		t.Fatalf("user quotation must retain its body; authorized turns have a projected clock: reminder=%q body=%q", quotedReminder, wire)
 	}
 	// Previous prompts replay intact, but the current clock is not in native history.
 	var historicalReport, earlierUser int
@@ -303,6 +307,13 @@ func (c *reportReminderCalls) deferredProbe(t *testing.T, w http.ResponseWriter,
 		return true
 	}
 	switch {
+	case last.Role == "user" && strings.HasPrefix(text, reportLabel):
+		humanToolStream(t, w, []string{scheduleFixtureTool}, []any{map[string]any{"command": "kiko schedule list", "yield_time_ms": 10000}})
+	case last.Role == "tool" && strings.Contains(text, "deferred fixture") && lastUserIsReport(req):
+		c.mu.Lock()
+		c.calledReportSchedule = true
+		c.mu.Unlock()
+		humanTextStream(t, w, "联调任务已交付，查到原计划。")
 	case last.Role == "user" && text == "明天定时提醒我做联调回顾":
 		tools := reportToolCatalog(req)
 		if tools[scheduleFixtureTool] == "" || tools["tool_search"] != "" || tools["mcp__task_delegation__task_card_schedule_create"] != "" {
@@ -322,6 +333,15 @@ func (c *reportReminderCalls) deferredProbe(t *testing.T, w http.ResponseWriter,
 		return false
 	}
 	return true
+}
+
+func lastUserIsReport(req runtimeRequest) bool {
+	for j := len(req.Messages) - 1; j >= 0; j-- {
+		if req.Messages[j].Role == "user" {
+			return strings.HasPrefix(reminderText(req.Messages[j].Content), reportLabel)
+		}
+	}
+	return false
 }
 
 func reportToolCatalog(req runtimeRequest) map[string]string {

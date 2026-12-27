@@ -15,6 +15,7 @@ import (
 
 	managerrepo "github.com/unrealm-ai/kikonow/backend/internal/manager/repository"
 	manager "github.com/unrealm-ai/kikonow/backend/internal/manager/service"
+	"github.com/unrealm-ai/kikonow/backend/internal/platform/service"
 )
 
 func expectedTriggerNotice(t *testing.T, prompt, body string) string {
@@ -247,8 +248,8 @@ func TestTriggerReportUsesOnlyLiveModelAuthority(t *testing.T) {
 	worker, _ := startHistoryTestTask(t, store, w, chat, input)
 	config, speaker, err := store.HarnessConfig(ctx, worker.EngineID, chat, worker.AssignmentID, worker.Generation, input)
 	channelTestRequire(t, err)
-	if !config.ReportOnly || config.CardEnabled || config.EmployeeResourcesAllowed() || speaker != "" {
-		t.Fatal("unexpected operator authority")
+	if !config.ReportOnly || !config.CardEnabled || !config.EmployeeResourcesAllowed() || speaker != "" || config.TriggerID == "" || config.TriggerEventID == "" {
+		t.Fatalf("unexpected trigger report authority: actor=%q cards=%v resources=%v trigger=%q event=%q", speaker, config.CardEnabled, config.EmployeeResourcesAllowed(), config.TriggerID, config.TriggerEventID)
 	}
 	tx, err := db.BeginTx(ctx, nil)
 	channelTestRequire(t, err)
@@ -258,7 +259,12 @@ func TestTriggerReportUsesOnlyLiveModelAuthority(t *testing.T) {
 	if model.AuthorizeAdmittedChatRuntime(ctx, input, owner, agent) == nil || (&pluginTx{model: model}).AuthorizeAdmittedChatRuntime(ctx, input, "", agent) == nil {
 		t.Fatal("report borrowed a user or plugin identity")
 	}
+	grant := service.TriggerExecution{TriggerID: config.TriggerID, EventID: config.TriggerEventID, Version: config.TriggerVersion, InputID: input}
+	channelTestRequire(t, (&pluginTx{model: model}).AuthorizeTriggerExecution(ctx, grant, "", agent, true))
 	reviewExec(t, db, `DELETE FROM manager_task_card_followers WHERE task_id IN (SELECT task_id FROM manager_trigger_notification_targets WHERE conversation_id=$1)`, conv)
+	if (&pluginTx{model: model}).AuthorizeTriggerExecution(ctx, grant, "", agent, true) == nil {
+		t.Fatal("revoked report retained trigger plugin access")
+	}
 	if model.AuthorizeAdmittedChatRuntime(ctx, input, "", agent) == nil {
 		t.Fatal("revoked report retained model access")
 	}

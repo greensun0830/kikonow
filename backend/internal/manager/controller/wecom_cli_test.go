@@ -51,7 +51,7 @@ func TestWecomCLIGrantRequiresAnAdmittedBinding(t *testing.T) {
 			c.Configuration.Capabilities = &platform.ExecutionCapabilities{Accounts: []platform.RuntimeAccountPin{copy}}
 		}},
 		{"confirmation", func(c *service.HarnessConfig) { c.ConfirmationOnly = true }},
-		{"report", func(c *service.HarnessConfig) { c.ReportOnly = true }},
+		{"report without execution authority", func(c *service.HarnessConfig) { c.ReportOnly = true; c.Mode = "chat"; c.ChatExecution = false }},
 		{"handoff", func(c *service.HarnessConfig) { c.Mode, c.WorkRole = "task", "assignee" }},
 	} {
 		t.Run(state.name, func(t *testing.T) {

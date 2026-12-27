@@ -55,7 +55,7 @@ func decodeFeishuGrant(secret, raw string, now time.Time) (feishuCLIGrant, bool)
 }
 
 func admittedFeishuCLIPins(cfg service.HarnessConfig) (out []platform.RuntimeAccountPin) {
-	if !cfg.EmployeeResourcesAllowed() || cfg.ReportOnly || cfg.ConfirmationOnly || cfg.CardBoundaryCorrection ||
+	if !cfg.EmployeeResourcesAllowed() || cfg.ConfirmationOnly ||
 		cfg.Mode == "task" && cfg.WorkRole != "ordinary" || cfg.Configuration.Capabilities == nil {
 		return nil
 	}

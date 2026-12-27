@@ -270,6 +270,7 @@ func formatTriggerEventNotice(kind, eventID, action, eventName, title, legacyRep
 	type eventPayload struct {
 		service.TriggerCommand
 		Notice triggerEventNotice `json:"notification_context"`
+		Source string             `json:"source"`
 	}
 	// Older events predate the snapshot. Missing optional fields are normal.
 	var saved eventPayload
@@ -278,6 +279,9 @@ func formatTriggerEventNotice(kind, eventID, action, eventName, title, legacyRep
 	}
 	v := saved.Notice
 	zone := cmp.Or(v.DisplayTimezone, fallbackZone)
+	if saved.Source == "agent_followup" {
+		return resultNoticeOrigin{label: withNoticeTime("跟进任务 · "+noticeField(title, 100), due, zone), displayTime: displayNoticeTime(due, zone)}
+	}
 	if kind == "schedule" {
 		name := cmp.Or(v.Name, strings.TrimSuffix(title, " · "+due.UTC().Format(noticeScheduleTime)))
 		return scheduleResultNotice(name, noticeField(eventID, 100), due, zone)

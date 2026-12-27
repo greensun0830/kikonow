@@ -28,6 +28,8 @@ const chat: Record<keyof typeof zh, string> = {
   'schedule.weekday.sat': '토',
   'schedule.weekday.sun': '일',
   'schedule.chatType.group': '그룹 채팅',
+  'schedule.channel.trigger': '플랫폼 트리거',
+  'schedule.chatType.taskSpace': '태스크 스페이스',
   'schedule.chatType.direct': '1:1 채팅',
   'schedule.rule.once': '한 번 · {time}',
   'schedule.rule.everyHours': '{interval}시간마다',

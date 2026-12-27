@@ -146,7 +146,7 @@ func (s *Store) lockDelegationSource(ctx context.Context, tx *sql.Tx, target ser
 		isPinned = "(" + delegationTurnOwnership + " AND " + pinnedDelegatingInput(source) + ")"
 		args = append(args, v.InputID)
 	}
-	err := tx.QueryRowContext(ctx, `SELECT s.workspace_id,COALESCE(i.submitted_by,i.channel_principal_id),s.conversation_id,`+source+`,`+isPinned+delegationFrom+` AND (i.source_kind='user' OR EXISTS(SELECT 1 FROM manager_inputs u WHERE u.turn_id=t.id AND u.source_kind='user' AND u.context_state='committed')) FOR SHARE OF s`, args...).Scan(&workspace, &actor, &conversation, &inputID, &pinned)
+	err := tx.QueryRowContext(ctx, `SELECT s.workspace_id,COALESCE(i.submitted_by,i.channel_principal_id),s.conversation_id,`+source+`,`+isPinned+delegationFrom+` AND (i.source_kind='user' OR manager_followup_chat_source(i.id) IS NOT NULL OR EXISTS(SELECT 1 FROM manager_inputs u WHERE u.turn_id=t.id AND u.source_kind='user' AND u.context_state='committed')) FOR SHARE OF s`, args...).Scan(&workspace, &actor, &conversation, &inputID, &pinned)
 	if err != nil {
 		return visibleError(err)
 	}

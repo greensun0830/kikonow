@@ -20,7 +20,7 @@ backend 负责 Engine 注册、心跳和 Session 分配。Engine 在自己这一
 
 上述为详细技术设计，尚未实现或完成联调。仅使用未修改的上游 Pi RPC；builtin MCP 采用 TS 独立包及子进程，Runner / Gateway 仍用 Go；具体工具与本地执行证据由专项设计维护。
 
-chat 从首次执行开始准备共享 Runner。普通用户轮按当前 Input 装配项目工具与员工 Skill／MCP，回报和仅确认轮关闭项目工具。Pi 原生历史、执行窗口和后台命令按 Session 管理。见[对话与任务设计](../../agent-engine/docs/chat-and-task.md)。
+chat 从首次执行开始准备共享 Runner。普通用户轮按当前 Input 装配项目工具与员工 Skill／MCP，回报、驳回修订、定时执行与普通轮按真实来源授权装配工具；仅无员工使用权限的指定确认人进入仅确认轮并关闭普通工具。Pi 原生历史、执行窗口和后台命令按 Session 管理。见[对话与任务设计](../../agent-engine/docs/chat-and-task.md)。
 
 ## 业务会话共享沙箱的两种部署
 

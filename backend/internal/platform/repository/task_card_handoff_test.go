@@ -69,6 +69,14 @@ func testTaskCardCrossEmployeeHandoff(t *testing.T, source string) {
  SELECT a.enabled AND i.admission_epoch=$2 FROM manager_inputs i JOIN manager_sessions s ON s.id=i.session_id
  JOIN platform_agents a ON a.id=s.agent_id WHERE i.id=$1;
  $$`)
+		// Only direct user sources existed in this fixture before the
+		// historical upgrade. Satisfy the current Go query without pretending
+		// that 137 supported new follow-up authority or changing its schema.
+		reviewExec(t, db, `CREATE FUNCTION manager_followup_chat_source(input_id uuid) RETURNS uuid LANGUAGE sql STABLE AS $$
+ SELECT i.id FROM manager_inputs i JOIN manager_sessions s ON s.id=i.session_id
+ WHERE i.id=$1 AND s.mode='chat' AND i.source_kind='user' AND i.trigger_agent_loop
+ $$`)
+		reviewExec(t, db, `CREATE FUNCTION manager_correction_request(uuid) RETURNS uuid LANGUAGE sql STABLE AS $$SELECT NULL::uuid$$`)
 	}
 	check := func(err error) {
 		t.Helper()
@@ -304,6 +312,9 @@ func testTaskCardCrossEmployeeHandoff(t *testing.T, source string) {
 			applyTestMigrations(t, ctx, db, "000154_chat_admission.sql", "000158_task_execution_admission.sql")
 			applyTestMigrations(t, ctx, db, "000179_task_card_followers.sql", "000180_trigger_task_reports.sql")
 			applyTestMigrations(t, ctx, db, "000181_main_chat_recovery.sql", "000182_chat_reply_delivery.sql")
+			reviewExec(t, db, "DROP FUNCTION manager_followup_chat_source(uuid)")
+			reviewExec(t, db, "DROP FUNCTION manager_correction_request(uuid)")
+			applyTestMigrations(t, ctx, db, "000184_model_context_window.sql", "000185_special_turn_authority.sql")
 			// The current reconciler reads the retry timestamp added in 170.
 			// Leave the pending intent and the historical admission rules intact.
 			reviewExec(t, db, "ALTER TABLE manager_task_card_handoffs ADD COLUMN retry_at timestamptz")

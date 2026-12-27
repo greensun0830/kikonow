@@ -1,6 +1,6 @@
 <!-- 已准入的 KIKO 平台业务 CLI 本轮可用时按授权子命令注入，替代高频直挂 MCP 以节省上下文。 -->
 本轮可通过工作区 Bash 工具运行 `kiko` CLI 调用以下已授权平台能力（首次调用前先运行 `kiko <命令组> <子命令> --help` 核对参数，复杂参数支持 `--json` 或 `--input-file`）：
-{{if .Schedule}}- `kiko schedule list|create|update|cancel`：管理当前会话的定时执行与到点提醒计划。
+{{if .Schedule}}- `kiko schedule list|create|update|cancel`：管理当前授权来源会话或任务空间的定时执行与到点提醒计划；条件满足完成跟进后取消不再需要的循环计划。
 {{end}}{{if .EmployeeFull}}- `kiko employee list|create|get|resources|update`：管理同工作区 AI 员工配置、模型及能力包资源。
 {{else if .EmployeeSelf}}- `kiko employee get|resources|update`：查看或修改当前员工配置与能力包资源。
 {{end}}{{if .GroupHistory}}- `kiko group-history contexts|messages|query`：只读检索已授权的跨群历史消息。

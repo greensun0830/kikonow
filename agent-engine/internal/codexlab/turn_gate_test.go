@@ -142,7 +142,7 @@ func TestDefiniteBoundaryRejectionLeavesTurnUsable(t *testing.T) {
 const firstCardID = "71760418-d353-4ad8-a5d8-434f0808dfea"
 const otherCardID = "c6158cbf-fae5-42a8-8029-5b1793166ca9"
 
-func TestSettledBoundaryAllowsOnlyExplicitOperationsOnOtherCards(t *testing.T) {
+func TestSettledBoundaryPreservesIndependentTools(t *testing.T) {
 	for _, kind := range []string{"human", "handoff"} {
 		t.Run(kind, func(t *testing.T) {
 			g := &TurnGate{boundary: BoundaryReceipt{Kind: kind, ID: testBoundaryID, CardID: firstCardID}}
@@ -167,10 +167,10 @@ func TestSettledBoundaryAllowsOnlyExplicitOperationsOnOtherCards(t *testing.T) {
 				{"artifacts", "save_artifact_to_task_card", nil, kind == "human"},
 				{"task_cards", "task_card_stop", nil, false},
 				{"task_cards", "task_card_stop", json.RawMessage(`{"task_id":"bad"}`), false},
-				{"task_cards", "task_card_create", other, false},
-				{"task_delegation", "task_card_start_sub_session", other, false},
-				{"builtin", "bash_start", other, false},
-				{"external_plugin", "task_card_stop", other, false},
+				{"task_cards", "task_card_create", other, true},
+				{"task_delegation", "task_card_start_sub_session", other, true},
+				{"builtin", "bash_start", other, true},
+				{"external_plugin", "task_card_stop", other, true},
 				{boundaryServer, "task_card_handoff", other, false},
 			} {
 				_, done, ok := g.admit(tt.server, tt.tool, tt.args)

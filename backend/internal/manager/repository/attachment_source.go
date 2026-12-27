@@ -27,7 +27,7 @@ func (t *sessionTx) ResolveTaskAttachmentIDs(ids []string) ([]service.Attachment
            OR (NOT $5 AND i.submitted_by=$3 AND i.channel_principal_id IS NULL))
       AND EXISTS(SELECT 1 FROM manager_inputs current_i
         WHERE current_i.id=$7 AND current_i.workspace_id=i.workspace_id AND current_i.session_id=i.session_id
-          AND current_i.source_kind='user' AND current_i.trigger_agent_loop
+          AND (current_i.source_kind='user' OR manager_followup_chat_source(current_i.id) IS NOT NULL) AND current_i.trigger_agent_loop
           AND (($5 AND current_i.channel_principal_id=$3 AND current_i.channel_generation=$4)
             OR (NOT $5 AND current_i.submitted_by=$3 AND current_i.channel_principal_id IS NULL)))
       AND i.attachments @> jsonb_build_array(jsonb_build_object('id',$6::text))

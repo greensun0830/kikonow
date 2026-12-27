@@ -12,7 +12,7 @@ import (
 var cliRevisions = regexp.MustCompile("^[a-z0-9_-]+:[a-f0-9]{64}(,[a-z0-9_-]+:[a-f0-9]{64})*$")
 
 func allowsCLI(c service.HarnessConfig) bool {
-	return c.EmployeeResourcesAllowed() && !c.ReportOnly && !c.ConfirmationOnly && !c.CardBoundaryCorrection && c.WorkRole != "assignee" && c.WorkRole != "review"
+	return c.EmployeeResourcesAllowed() && !c.ConfirmationOnly && c.WorkRole != "assignee" && c.WorkRole != "review"
 }
 
 func (s *Server) cliIdentity(r *http.Request) (service.DelegationIdentity, string, string, error) {

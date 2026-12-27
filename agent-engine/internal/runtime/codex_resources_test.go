@@ -372,8 +372,9 @@ func TestCodexResourcesThroughPerTurnBridge(t *testing.T) {
 		}
 		routes := map[string]codexlab.MCPServer{}
 		prompt, err := projectCodexResources(root, backend.URL, work, testTurn, testCfg, routes)
-		if err != nil || prompt != "" || len(routes) != 0 {
-			t.Fatalf("%s received extra capability: %v", kind, err)
+		allowed := kind == "report" || kind == "correction"
+		if err != nil || prompt != "" || (len(routes) != 0) != allowed {
+			t.Fatalf("%s incorrect resource authority: %v", kind, err)
 		}
 	}
 	taskWork, taskCfg := work, cfg

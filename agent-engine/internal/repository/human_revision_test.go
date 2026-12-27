@@ -92,4 +92,20 @@ func testHumanContinuation(t *testing.T, decision string, changeScope string) {
 		queued).Scan(&status, &message); err != nil || status != "queued" || !strings.Contains(message, "未获批准") {
 		t.Fatal(status, message, err)
 	}
+	// A real persisted Bash completion from the revised turn may resume
+	// preparation without releasing the old gate or consuming the user queue.
+	process, wake := fixtureID(48), fixtureID(49)
+	claimExec(t, db, `INSERT INTO manager_process_completions(session_id,process_id,workspace_id,origin_turn_id,outcome,exit_code)
+ VALUES($1,$2,$3,$4,'succeeded',0)`, work.SessionID, process, work.WorkspaceID, fixtureID(45))
+	claimExec(t, db, `INSERT INTO manager_inputs(id,workspace_id,session_id,submitted_by,admission_epoch,seq,text,source_kind,delivery_mode,process_completion_id,focus_task_id)
+ SELECT $1,workspace_id,session_id,submitted_by,admission_epoch,4,'准备命令已完成','system','queue',$2,focus_task_id FROM manager_inputs WHERE id=$3`, wake, process, resume)
+	claimExec(t, db, `INSERT INTO manager_task_card_inputs(input_id,task_id,edition) SELECT $1,task_id,edition FROM manager_task_card_inputs WHERE input_id=$2`, wake, resume)
+	next, err := store.Claim(ctx, work, fixtureID(50))
+	if err != nil || next == nil || next.Input.ID != wake || !next.Input.CorrectionOnly || !next.Input.ProcessCompletion {
+		t.Fatalf("verified correction wake not admitted: %+v %v", next, err)
+	}
+	var gate bool
+	if err = db.QueryRow(`SELECT card_gate_released_at IS NULL FROM manager_human_requests WHERE id=$1`, request).Scan(&gate); err != nil || !gate {
+		t.Fatal("correction wake released approval gate", err)
+	}
 }

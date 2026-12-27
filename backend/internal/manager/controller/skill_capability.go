@@ -24,7 +24,7 @@ func (s *Server) checkRuntimeSkill(r *http.Request, store service.CapabilityStor
 	if err != nil {
 		return nil, 0, err
 	}
-	if signedInput != activeInput || !nativeTurnScopedHarness(cfg.Configuration.Harness) || !cfg.EmployeeResourcesAllowed() || cfg.ReportOnly || cfg.ConfirmationOnly || cfg.CardBoundaryCorrection || cfg.WorkRole == "assignee" || cfg.WorkRole == "review" {
+	if signedInput != activeInput || !nativeTurnScopedHarness(cfg.Configuration.Harness) || !cfg.EmployeeResourcesAllowed() || cfg.ConfirmationOnly || cfg.WorkRole == "assignee" || cfg.WorkRole == "review" {
 		return nil, http.StatusForbidden, denied
 	}
 	ctx := cfg.ExecutionContext(r.Context())

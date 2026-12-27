@@ -121,16 +121,12 @@ func requireCodexHandoffCardTools(servers map[string]codexlab.MCPServer) error {
 }
 
 func configureCodexBoundaries(servers map[string]codexlab.MCPServer, cfg integration.HarnessConfig, turn repository.Turn, backend string) {
-	if cfg.CardBoundaryMCPToken == "" || cfg.ReportOnly || cfg.ConfirmationOnly {
+	if cfg.CardBoundaryMCPToken == "" || cfg.ConfirmationOnly {
 		return
 	}
 	profile := cfg.Mode
 	tools := []string{"task_card_confirmation_list_candidates", "task_card_confirmation_request"}
-	if turn.Input.CorrectionOnly {
-		profile = "correction-" + profile
-	} else {
-		tools = append(tools, "task_card_confirmation_replace", "task_card_list_eligible_employees", "task_card_handoff")
-	}
+	tools = append(tools, "task_card_confirmation_replace", "task_card_list_eligible_employees", "task_card_handoff")
 	if profile != "chat" && profile != "task" && profile != "correction-chat" && profile != "correction-task" {
 		return
 	}
@@ -177,18 +173,14 @@ func (c *bridgedCodex) settleTools(ctx context.Context) (toolSettlement, error) 
 
 func (w *Worker) planCodex(current repository.Work, turn repository.Turn, cfg integration.HarnessConfig,
 	endpoint *integration.Endpoint, config harness.SessionConfig, turnContext harness.TurnContext, runtimeDir string, lane groupNativeLane) (turnLaunch, error) {
-	if cfg.WorkRole == "assignee" || cfg.WorkRole == "review" || turn.Input.CorrectionOnly && cfg.CardBoundaryMCPToken == "" {
+	if cfg.WorkRole == "assignee" || cfg.WorkRole == "review" {
 		return turnLaunch{}, errors.New("codex does not support this execution scope")
 	}
 	if !cfg.EmployeeResourcesAllowed() {
 		*endpoint = integration.Endpoint{}
 	}
 	servers := labServers(config, *endpoint, w.Backend.URL,
-		current.Mode == "chat" && cfg.SubSessions && cfg.CardToken != "" && !cfg.ReportOnly)
-	if turn.Input.CorrectionOnly {
-		// Deliberately empty before mounting the restricted approval lane.
-		servers = map[string]codexlab.MCPServer{}
-	}
+		current.Mode == "chat" && cfg.SubSessions && cfg.CardToken != "")
 	configureCodexBoundaries(servers, cfg, turn, w.Backend.URL)
 	configureNativeAssistantServers(servers, cfg, turn, w.Backend.URL)
 	instruction := codexTurnInstructions(config, servers) + "\n\n" + prompts.Text("session/runtime-context")
@@ -200,7 +192,7 @@ func (w *Worker) planCodex(current repository.Work, turn repository.Turn, cfg in
 	if err != nil {
 		return turnLaunch{}, err
 	}
-	if current.CardHandoffExecution && !turn.Input.CorrectionOnly {
+	if current.CardHandoffExecution {
 		if err = requireCodexHandoffCardTools(servers); err != nil {
 			return turnLaunch{}, err
 		}
@@ -216,7 +208,7 @@ func (w *Worker) planCodex(current repository.Work, turn repository.Turn, cfg in
 	return turnLaunch{
 		signature: signature, nativeRuntimeDirectory: runtimeDir,
 		humanBoundary:   cfg.CardBoundaryMCPToken != "",
-		workBoundary:    cfg.CardBoundaryMCPToken != "" && !turn.Input.CorrectionOnly,
+		workBoundary:    cfg.CardBoundaryMCPToken != "",
 		allowCommentary: cfg.EmployeeResourcesAllowed() && (turn.Input.PrincipalType == "web" || turn.Input.PrincipalType == "channel"),
 		start: func(ctx context.Context, native string, _ *harness.StartupTimings) (harness.Client, error) {
 			return w.startCodex(ctx, current, turn.Input, cfg, instruction, turnMetadata, native, servers)
@@ -267,7 +259,7 @@ func (w *Worker) startCodex(ctx context.Context, current repository.Work, input 
 		Protocol: protocol, BaseURL: cfg.Configuration.BaseURL, APIKey: cfg.APIKey, Effort: cfg.ReasoningEffort,
 		ContextWindow:    cfg.Configuration.ContextWindow,
 		Ephemeral:        lane.isolated && !lane.persistent,
-		AllowPlanUpdates: cfg.EmployeeResourcesAllowed() && !cfg.ReportOnly && !cfg.ConfirmationOnly && !input.CorrectionOnly,
+		AllowPlanUpdates: cfg.EmployeeResourcesAllowed() && !cfg.ConfirmationOnly,
 		TurnContext:      turnMetadata,
 	}
 	c, err := target.Start(ctx, cfg.Configuration.ModelID, dirs.work, instruction, nativeID, servers, provider)

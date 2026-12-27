@@ -9,13 +9,14 @@ import (
 )
 
 const managedChatScheduleColumns = `p.id,p.status,p.instruction,p.title,p.rule,p.next_due,p.version,
- COALESCE(b.provider,'web'),CASE WHEN c.web_group_id IS NOT NULL THEN 'group' ELSE COALESCE(c.channel_chat_type,'direct') END,
+ CASE WHEN p.task_space_id IS NOT NULL THEN 'trigger' ELSE COALESCE(b.provider,'web') END,CASE WHEN p.task_space_id IS NOT NULL THEN 'task_space' WHEN c.web_group_id IS NOT NULL THEN 'group' ELSE COALESCE(c.channel_chat_type,'direct') END,
  CASE WHEN c.web_group_id IS NOT NULL OR c.channel_chat_type='group' THEN COALESCE(g.title,NULLIF(o.display_name,''),NULLIF(v.display_name,''),NULLIF(c.title,''),RIGHT(c.id::text,8))
- ELSE COALESCE(NULLIF(u.name,''),RIGHT(c.id::text,8)) END,
+ ELSE COALESCE(NULLIF(u.name,''),RIGHT(c.id::text,8),tr.name) END,
  (SELECT COALESCE(jsonb_agg(jsonb_strip_nulls(to_jsonb(run)) ORDER BY run.due DESC),'[]'::jsonb) FROM (` +
 	chatScheduleRunsProjection + `p.id ORDER BY r.due DESC LIMIT 20) run)`
 const managedChatScheduleFrom = ` FROM manager_chat_schedules p JOIN manager_sessions s ON s.id=p.source_session_id AND s.workspace_id=p.workspace_id
- JOIN manager_conversations c ON c.id=s.conversation_id AND c.workspace_id=p.workspace_id
+ LEFT JOIN manager_conversations c ON c.id=s.conversation_id AND c.workspace_id=p.workspace_id
+ LEFT JOIN manager_triggers tr ON tr.id=p.owner_trigger_id AND tr.workspace_id=p.workspace_id
  LEFT JOIN platform_accounts u ON u.id=p.actor_id
  LEFT JOIN platform_web_groups g ON g.id=c.web_group_id
  LEFT JOIN platform_channel_bindings b ON b.id=c.channel_binding_id

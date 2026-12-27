@@ -85,7 +85,7 @@ func DecodeGrant(secret, raw string, now time.Time) (Grant, bool) {
 // DefaultPluginTool returns the pinned default-plugin tool version when the
 // turn's capability snapshot authorizes the requested platform-managed tool.
 func DefaultPluginTool(cfg manager.HarnessConfig, key, handler, toolName string) (string, bool) {
-	if !cfg.EmployeeResourcesAllowed() || cfg.ReportOnly || cfg.ConfirmationOnly || cfg.CardBoundaryCorrection || cfg.Configuration.Capabilities == nil {
+	if !cfg.EmployeeResourcesAllowed() || cfg.ConfirmationOnly || cfg.Configuration.Capabilities == nil {
 		return "", false
 	}
 	pluginID := platform.CatalogID("plugin", key)
@@ -105,14 +105,14 @@ func DefaultPluginTool(cfg manager.HarnessConfig, key, handler, toolName string)
 // ResolveScopes calculates the exact set of kiko CLI scopes permitted for the
 // given live HarnessConfig.
 func ResolveScopes(cfg manager.HarnessConfig, xhsAuthorized bool) []string {
-	if !cfg.EmployeeResourcesAllowed() || cfg.ReportOnly || cfg.ConfirmationOnly || cfg.CardBoundaryCorrection {
+	if !cfg.EmployeeResourcesAllowed() || cfg.ConfirmationOnly {
 		return nil
 	}
 	if cfg.Mode == "task" && cfg.WorkRole != "" && cfg.WorkRole != "ordinary" {
 		return nil
 	}
 	var scopes []string
-	if cfg.Mode == "chat" {
+	if cfg.Mode == "chat" || cfg.ConversationID != "" || cfg.TaskSpaceID != "" && cfg.TriggerID != "" {
 		scopes = append(scopes, ScopeSchedule)
 	}
 	if cfg.EmployeeManagementEligible {

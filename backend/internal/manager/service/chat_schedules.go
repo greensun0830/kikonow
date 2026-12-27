@@ -63,6 +63,18 @@ type chatScheduleTransaction interface {
 	FinishChatSchedule(*ChatScheduleRun, string) error
 }
 
+// Schedule tools use the live source resolved by Backend, independent of the
+// runtime mode. The store revalidates this source inside its transaction.
+func (d *Delegation) CallScheduleModel(ctx context.Context, scope DelegationScope, op string, args DelegationArgs) (any, error) {
+	if scope.WebGroup != nil {
+		ctx = WithWebGroupExecution(ctx, *scope.WebGroup)
+	}
+	if scope.Channel != nil {
+		ctx = WithChannelActor(ctx, *scope.Channel)
+	}
+	return d.chatSchedule(ctx, scope, op, args)
+}
+
 func (d *Delegation) chatSchedule(ctx context.Context, scope DelegationScope, op string, args DelegationArgs) (any, error) {
 	store, ok := d.Store.(ChatScheduleStore)
 	if !ok {
@@ -164,7 +176,7 @@ func (s *Service) TickChatSchedule(ctx context.Context, id string, tick TriggerS
 		return out, err
 	}
 	out.Status = "accepted"
-	out.Receipt = &TriggerReceipt{EventID: id, Status: "accepted", TaskID: *v.TaskID, SessionID: v.ID, InputID: *v.InitialInputID}
+	out.Receipt = &TriggerReceipt{EventID: id, Status: "accepted", TaskID: *v.TaskID, SessionID: v.ID, InputID: *v.InitialInputID, TaskSpaceID: plan.Scope.TaskSpaceID}
 	return out, nil
 }
 
@@ -179,6 +191,15 @@ func skipChatSchedule(ctx context.Context, store ChatScheduleStore, run ChatSche
 
 func (s *Service) submitChatSchedule(ctx context.Context, plan *ChatScheduleDispatch, run *ChatScheduleRun) (Session, error) {
 	scope := &plan.Scope
+	if scope.TriggerID != "" {
+		dispatch, ok := s.Store.(interface {
+			DispatchFollowupSchedule(context.Context, ChatScheduleDispatch, ChatScheduleRun) (Session, error)
+		})
+		if !ok {
+			return Session{}, Fail("dependency_unavailable", 503, "任务空间定时派发暂不可用")
+		}
+		return dispatch.DispatchFollowupSchedule(ctx, *plan, *run)
+	}
 	if scope.Channel != nil {
 		ctx = WithChannelActor(ctx, *scope.Channel)
 	}

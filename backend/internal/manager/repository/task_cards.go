@@ -153,7 +153,7 @@ func bindCurrentChatCard(ctx context.Context, tx *sql.Tx, src workSource, id str
 	_, err := tx.ExecContext(ctx, `INSERT INTO manager_task_card_inputs(input_id,task_id,edition)
  SELECT i.id,k.id,k.card_edition FROM manager_inputs i JOIN manager_tasks k ON k.source_chat_session_id=i.session_id
  JOIN manager_task_card_editions e ON (k.id,k.card_edition)=(e.task_id,e.edition)
- WHERE i.id=$1 AND i.session_id=$2 AND k.id=$3 AND i.source_kind='user' AND `+channelCardOwner+`
+ WHERE i.id=$1 AND i.session_id=$2 AND k.id=$3 AND (i.source_kind='user' OR manager_followup_chat_source(i.id) IS NOT NULL) AND `+channelCardOwner+`
  AND (i.focus_task_id IS NULL OR i.focus_task_id=k.id OR i.focus_task_id=k.related_task_id)
  AND e.state IN ('working','awaiting_files') AND NOT EXISTS(SELECT FROM manager_sessions ex WHERE ex.task_id=k.id AND ex.card_released_at IS NULL)
  AND NOT EXISTS(SELECT FROM manager_task_card_inputs b WHERE b.input_id=i.id AND b.task_id=k.id)
@@ -291,8 +291,8 @@ func (s *Store) cardOperation(ctx context.Context, tx *sql.Tx, src workSource, o
 	}
 	var conversation string
 	err := tx.QueryRowContext(ctx, `SELECT c.id FROM manager_conversations c JOIN manager_sessions s ON s.conversation_id=c.id
- JOIN manager_inputs i ON i.session_id=s.id WHERE s.id=$1 AND s.mode='chat' AND i.id=$2 AND i.source_kind='user'
- AND (manager_web_chat_allowed(c,i.submitted_by) OR manager_web_group_actor_allowed(c.id,i.submitted_by) OR c.channel_binding_id IS NOT NULL AND i.channel_principal_id IS NOT NULL AND manager_input_actor_allowed(i.id))`, src.session, src.input).Scan(&conversation)
+ JOIN manager_inputs i ON i.session_id=s.id WHERE s.id=$1 AND s.mode='chat' AND i.id=$2 AND (i.source_kind='user' OR manager_followup_chat_source(i.id) IS NOT NULL)
+ AND (manager_followup_chat_source(i.id) IS NOT NULL OR manager_web_chat_allowed(c,i.submitted_by) OR manager_web_group_actor_allowed(c.id,i.submitted_by) OR c.channel_binding_id IS NOT NULL AND i.channel_principal_id IS NOT NULL AND manager_input_actor_allowed(i.id))`, src.session, src.input).Scan(&conversation)
 	if err != nil {
 		return nil, visibleError(err)
 	}
@@ -386,6 +386,20 @@ func (s *Store) materializeCardFile(ctx context.Context, tx *sql.Tx, src workSou
 	return map[string]string{"artifact_id": f.ID, "version": f.Version, "path": path}, err
 }
 
+// The stable authority is shared by follow-up turns; a model's creation
+// key is scoped to the actual current input, not every later report.
+func cardCreationIdentity(ctx context.Context, tx *sql.Tx, input, key string) (string, string, error) {
+	var original string
+	if err := tx.QueryRowContext(ctx, `SELECT COALESCE(manager_followup_chat_source($1),$1::uuid)`, input).Scan(&original); err != nil {
+		return "", "", err
+	}
+	if original != input {
+		hash := sha256.Sum256([]byte(input + "\x00" + key))
+		key = hex.EncodeToString(hash[:])
+	}
+	return original, key, nil
+}
+
 func (s *Store) beginCard(ctx context.Context, tx *sql.Tx, src workSource, conversation string, arg service.WorkArguments, op string) (any, error) {
 	timing := service.TaskCardTimingFrom(ctx)
 	var focused, actor string
@@ -413,16 +427,20 @@ func (s *Store) beginCard(ctx context.Context, tx *sql.Tx, src workSource, conve
 		}
 		hash := sha256.Sum256(body)
 		digest := hex.EncodeToString(hash[:])
+		original, requestKey, err := cardCreationIdentity(ctx, tx, src.input, arg.RequestKey)
+		if err != nil {
+			return nil, err
+		}
 		start := time.Now()
 		err = tx.QueryRowContext(ctx, `INSERT INTO manager_tasks(id,workspace_id,agent_id,conversation_id,source_chat_session_id,source_chat_input_id,card_title,card_goal,card_key,card_request_digest,related_task_id)
- VALUES(gen_random_uuid(),$1,$2,$3,$4,$5,$6,$7,$8,$9,NULLIF($10,'')::uuid) ON CONFLICT (source_chat_input_id,card_key) WHERE card_key IS NOT NULL DO NOTHING RETURNING id`,
-			src.workspace, src.agent, conversation, src.session, src.input, arg.Title, arg.Goal, arg.RequestKey, digest, arg.RelatedTaskID).Scan(&id)
+ VALUES(gen_random_uuid(),$1,$2,$3,$4, $5,$6,$7,$8,$9,NULLIF($10,'')::uuid) ON CONFLICT (source_chat_input_id,card_key) WHERE card_key IS NOT NULL DO NOTHING RETURNING id`,
+			src.workspace, src.agent, conversation, src.session, original, arg.Title, arg.Goal, requestKey, digest, arg.RelatedTaskID).Scan(&id)
 		if timing != nil {
 			timing.CardInsert = time.Since(start)
 		}
 		fresh = err == nil
 		if errors.Is(err, sql.ErrNoRows) {
-			err = tx.QueryRowContext(ctx, `SELECT id FROM manager_tasks WHERE source_chat_input_id=$1 AND card_key=$2 AND card_request_digest=$3`, src.input, arg.RequestKey, digest).Scan(&id)
+			err = tx.QueryRowContext(ctx, `SELECT id FROM manager_tasks WHERE source_chat_input_id=$1 AND card_key=$2 AND card_request_digest=$3`, original, requestKey, digest).Scan(&id)
 			if errors.Is(err, sql.ErrNoRows) {
 				return nil, service.Fail("idempotency_conflict", 409, "创建键已用于其他任务")
 			}

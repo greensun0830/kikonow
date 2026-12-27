@@ -108,11 +108,19 @@ func TestResolveScopesProfiles(t *testing.T) {
 		t.Fatalf("unexpected scope in ordinary chat: %v", scopes)
 	}
 
-	// ReportOnly & ConfirmationOnly & CorrectionOnly get zero CLI scopes
+	// Report/revision preserve ordinary scopes; designated confirmer is isolated.
 	reportCfg := chatCfg
 	reportCfg.ReportOnly = true
+	if got := ResolveScopes(reportCfg, true); !slices.Equal(got, scopes) {
+		t.Fatalf("report changed current authority, got %v", got)
+	}
+	reportCfg.CardBoundaryCorrection = true
+	if got := ResolveScopes(reportCfg, true); !slices.Equal(got, scopes) {
+		t.Fatalf("revision changed current authority: %v", got)
+	}
+	reportCfg.ConfirmationOnly = true
 	if got := ResolveScopes(reportCfg, true); len(got) != 0 {
-		t.Fatalf("report turn must have no CLI scopes, got %v", got)
+		t.Fatalf("confirmation should be isolated: %v", got)
 	}
 
 	// KIKO assistant Web gets employee_full
@@ -122,7 +130,7 @@ func TestResolveScopesProfiles(t *testing.T) {
 		t.Fatalf("expected employee_full for KIKO assistant, got %v", got)
 	}
 
-	// TaskSpace trigger task gets space_history, no schedule/group_history, no xhs_note
+	// TaskSpace trigger task gets space_history, schedule/space_history, no group_history, no xhs_note
 	spaceTaskCfg := manager.HarnessConfig{
 		Mode:        "task",
 		WorkRole:    "ordinary",
@@ -131,7 +139,7 @@ func TestResolveScopesProfiles(t *testing.T) {
 		TaskSpaceID: testSpaceID,
 	}
 	spaceScopes := ResolveScopes(spaceTaskCfg, true)
-	if !slices.Equal(spaceScopes, []string{ScopeSpaceHistory, ScopeXhsComment}) {
+	if !slices.Equal(spaceScopes, []string{ScopeSchedule, ScopeSpaceHistory, ScopeXhsComment}) {
 		t.Fatalf("unexpected TaskSpace scopes: %v", spaceScopes)
 	}
 }

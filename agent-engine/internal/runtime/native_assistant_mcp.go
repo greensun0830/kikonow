@@ -9,7 +9,7 @@ import (
 // Shared by the native HTTP adapters. The Manager-signed current Input selects
 // the catalogue profile and remains authoritative on each tool invocation.
 func configureNativeAssistantServers(servers map[string]codexlab.MCPServer, cfg integration.HarnessConfig, turn repository.Turn, backend string) {
-	if !cfg.EmployeeResourcesAllowed() || cfg.ReportOnly || cfg.ConfirmationOnly || turn.Input.CorrectionOnly ||
+	if !cfg.EmployeeResourcesAllowed() || cfg.ConfirmationOnly ||
 		cfg.WorkRole == "assignee" || cfg.WorkRole == "review" || turn.Input.ID == "" {
 		return
 	}

@@ -33,6 +33,7 @@ const statusKeys: Record<ManagedChatSchedule['status'], MessageKey> = {
   canceled: 'common.state.cancelled',
 };
 const providerKeys: Record<string, MessageKey> = {
+  trigger: 'chat.schedule.channel.trigger',
   web: 'common.channel.web',
   feishu: 'common.channel.feishu',
   dingtalk: 'common.channel.dingtalk',
@@ -54,7 +55,7 @@ function source(row: ManagedChatSchedule) {
   const providerKey = providerKeys[row.channel];
   return [
     providerKey ? t(providerKey) : row.channel,
-    row.chat_type === 'group' ? t('chat.schedule.chatType.group') : t('chat.schedule.chatType.direct'),
+    row.chat_type === 'task_space' ? t('chat.schedule.chatType.taskSpace') : row.chat_type === 'group' ? t('chat.schedule.chatType.group') : t('chat.schedule.chatType.direct'),
     row.source_label,
   ].filter(Boolean).join(' · ');
 }

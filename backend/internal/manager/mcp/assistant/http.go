@@ -52,7 +52,7 @@ func Mount(mux *http.ServeMux, engine Engine, allow Allow, secret, family, mode 
 		defer cancel()
 		cfg, actor, err := engine.HarnessConfig(ctx, id.EngineID, id.SessionID, id.AssignmentID, id.Generation, input)
 		allowedMode := cfg.Mode == mode || (mode == "task" && cfg.EmployeeResourcesAllowed())
-		if err != nil || !allowedMode || cfg.ReportOnly || cfg.ConfirmationOnly || cfg.Configuration.Capabilities == nil {
+		if err != nil || !allowedMode || cfg.ConfirmationOnly || cfg.Configuration.Capabilities == nil {
 			w.WriteHeader(http.StatusForbidden)
 			return
 		}

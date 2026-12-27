@@ -26,12 +26,64 @@ func chatScheduleSource(scope service.DelegationScope) service.Target {
 	return service.Target{Workspace: scope.WorkspaceID, Actor: scope.ActorID, Conversation: scope.ConversationID, Source: &scope.Identity, SourceInputID: scope.InputID}
 }
 
+// Follow-up tools resolve their canonical owner while the current turn is
+// locked. Normal direct chat still uses the existing session transaction.
+func (s *Store) withScheduleSession(ctx context.Context, scope service.DelegationScope, fn func(*sessionTx, service.DelegationScope) error) error {
+	if !scope.FollowupSchedule {
+		return s.WithSession(ctx, chatScheduleSource(scope), func(base service.SessionTx) error { return fn(base.(*sessionTx), scope) })
+	}
+	return retrySessionTransaction(ctx, func() error {
+		tx, err := s.DB.BeginTx(ctx, nil)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = tx.Rollback() }() //nolint:errcheck // Explicit commit.
+		owner, err := readScheduleAuthority(ctx, tx, scope.Identity, true)
+		if err != nil {
+			return err
+		}
+		ownerCtx := ctx
+		if owner.Channel != nil {
+			ownerCtx = service.WithChannelActor(ownerCtx, *owner.Channel)
+		}
+		if owner.WebGroup != nil {
+			ownerCtx = service.WithWebGroupExecution(ownerCtx, *owner.WebGroup)
+		}
+		t := &sessionTx{ctx: ownerCtx, tx: tx, store: s, target: chatScheduleSource(owner)}
+		if owner.TaskSpaceID == "" {
+			t.state.Conversation, err = scanConversation(tx.QueryRowContext(ctx, `SELECT `+conversationColumns+` FROM manager_conversations c WHERE c.id=$1 FOR SHARE`, owner.ConversationID))
+		} else {
+			var space string
+			err = tx.QueryRowContext(ctx, `SELECT p.id FROM manager_task_spaces p JOIN manager_triggers tr ON tr.id=$2 AND tr.workspace_id=p.workspace_id WHERE p.id=$1 AND p.lifecycle='active' AND tr.enabled AND $3 BETWEEN tr.min_execution_version AND tr.version FOR SHARE OF p,tr`, owner.TaskSpaceID, owner.TriggerID, owner.TriggerVersion).Scan(&space)
+		}
+		if err != nil {
+			return visibleError(err)
+		}
+		if err = fn(t, owner); err != nil {
+			return err
+		}
+		return tx.Commit()
+	})
+}
+
+const scheduleOwner = `workspace_id=$2 AND (($5::uuid IS NULL AND task_space_id IS NULL AND source_session_id=$3 AND actor_id=$4)
+ OR ($5::uuid IS NOT NULL AND task_space_id=$5 AND owner_trigger_id=$6))`
+
+func scheduleOwnerArgs(scope service.DelegationScope, id string) []any {
+	return []any{id, scope.WorkspaceID, scope.Identity.SessionID, nullID(scope.ActorID), nullID(scope.TaskSpaceID), nullID(scope.TriggerID)}
+}
+
 func (s *Store) MutateChatSchedule(ctx context.Context, scope service.DelegationScope, q service.ChatScheduleMutation) (service.ChatSchedule, error) {
 	var out service.ChatSchedule
-	err := s.WithSession(ctx, chatScheduleSource(scope), func(base service.SessionTx) error {
-		t := base.(*sessionTx)
+	err := s.withScheduleSession(ctx, scope, func(t *sessionTx, scope service.DelegationScope) error {
+		ctx := t.ctx
+		// Concurrent follow-up calls for the same logical operation serialize
+		// before checking its receipt; the original unique index remains the fence.
+		if _, err := t.tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1||':'||$2||':'||$3||':'||$4,0))`, scope.Identity.SessionID, scope.ActorID, scope.TriggerID, q.Key); err != nil {
+			return err
+		}
 		var id string
-		err := t.tx.QueryRowContext(ctx, `SELECT schedule_id FROM manager_chat_schedule_operations WHERE source_session_id=$1 AND actor_id=$2 AND request_hash=$3`, scope.Identity.SessionID, scope.ActorID, q.Key).Scan(&id)
+		err := t.tx.QueryRowContext(ctx, `SELECT schedule_id FROM manager_chat_schedule_operations WHERE source_session_id=$1 AND actor_id IS NOT DISTINCT FROM $2::uuid AND trigger_id IS NOT DISTINCT FROM $4::uuid AND request_hash=$3`, scope.Identity.SessionID, nullID(scope.ActorID), q.Key, nullID(scope.TriggerID)).Scan(&id)
 		if err == nil {
 			out, err = readChatSchedule(ctx, t.tx, scope, id)
 			return err
@@ -52,7 +104,7 @@ func (s *Store) MutateChatSchedule(ctx context.Context, scope service.Delegation
 		if err != nil {
 			return err
 		}
-		if _, err = t.tx.ExecContext(ctx, `INSERT INTO manager_chat_schedule_operations(schedule_id,source_session_id,actor_id,request_hash) VALUES($1,$2,$3,$4)`, id, scope.Identity.SessionID, scope.ActorID, q.Key); err != nil {
+		if _, err = t.tx.ExecContext(ctx, `INSERT INTO manager_chat_schedule_operations(schedule_id,source_session_id,actor_id,request_hash,trigger_id) VALUES($1,$2,$3,$4,$5)`, id, scope.Identity.SessionID, nullID(scope.ActorID), q.Key, nullID(scope.TriggerID)); err != nil {
 			return err
 		}
 		out, err = readChatSchedule(ctx, t.tx, scope, id)
@@ -62,7 +114,7 @@ func (s *Store) MutateChatSchedule(ctx context.Context, scope service.Delegation
 }
 
 func readChatSchedule(ctx context.Context, tx *sql.Tx, scope service.DelegationScope, id string) (service.ChatSchedule, error) {
-	return scanChatSchedule(tx.QueryRowContext(ctx, `SELECT `+chatScheduleColumns+` FROM manager_chat_schedules WHERE id=$1 AND workspace_id=$2 AND source_session_id=$3 AND actor_id=$4`, id, scope.WorkspaceID, scope.Identity.SessionID, scope.ActorID))
+	return scanChatSchedule(tx.QueryRowContext(ctx, `SELECT `+chatScheduleColumns+` FROM manager_chat_schedules WHERE id=$1 AND `+scheduleOwner, scheduleOwnerArgs(scope, id)...))
 }
 
 func (s *Store) insertChatSchedule(ctx context.Context, t *sessionTx, scope service.DelegationScope, q service.ChatScheduleMutation, now time.Time) (string, error) {
@@ -76,8 +128,13 @@ func (s *Store) insertChatSchedule(ctx context.Context, t *sessionTx, scope serv
 	if err != nil {
 		return "", err
 	}
-	if err = validateChatScheduleFiles(ctx, t, q); err != nil {
-		return "", err
+	if scope.TaskSpaceID != "" && len(q.AttachmentIDs)+len(q.AttachmentPaths) > 0 {
+		return "", service.Fail("invalid_file_ref", 400, "任务空间的跟进计划不接收对话附件")
+	}
+	if scope.TaskSpaceID == "" {
+		if err = validateChatScheduleFiles(ctx, t, q); err != nil {
+			return "", err
+		}
 	}
 	ids, err := json.Marshal(q.AttachmentIDs)
 	if err != nil {
@@ -88,7 +145,7 @@ func (s *Store) insertChatSchedule(ctx context.Context, t *sessionTx, scope serv
 		return "", err
 	}
 	id := service.NewID()
-	_, err = t.tx.ExecContext(ctx, `INSERT INTO manager_chat_schedules(id,workspace_id,source_session_id,source_input_id,actor_id,title,instruction,rule,attachment_ids,attachment_paths,status,next_due,authorization_input_id) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,'active',$11,$4)`, id, scope.WorkspaceID, scope.Identity.SessionID, scope.InputID, scope.ActorID, q.Title, q.Instruction, rule, ids, paths, due)
+	_, err = t.tx.ExecContext(ctx, `INSERT INTO manager_chat_schedules(id,workspace_id,source_session_id,source_input_id,actor_id,title,instruction,rule,attachment_ids,attachment_paths,status,next_due,authorization_input_id,task_space_id,owner_trigger_id,owner_trigger_version) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,'active',$11,$4,$12,$13,NULLIF($14,0))`, id, scope.WorkspaceID, scope.Identity.SessionID, scope.InputID, nullID(scope.ActorID), q.Title, q.Instruction, rule, ids, paths, due, nullID(scope.TaskSpaceID), nullID(scope.TriggerID), scope.TriggerVersion)
 	return id, err
 }
 
@@ -124,7 +181,7 @@ func normalizedChatSchedule(rule *service.ChatScheduleRule, now time.Time) ([]by
 }
 
 func updateChatSchedule(ctx context.Context, tx *sql.Tx, scope service.DelegationScope, q service.ChatScheduleMutation, now time.Time) error {
-	v, err := scanChatSchedule(tx.QueryRowContext(ctx, `SELECT `+chatScheduleColumns+` FROM manager_chat_schedules WHERE id=$1 AND workspace_id=$2 AND source_session_id=$3 AND actor_id=$4 FOR UPDATE`, q.ID, scope.WorkspaceID, scope.Identity.SessionID, scope.ActorID))
+	v, err := scanChatSchedule(tx.QueryRowContext(ctx, `SELECT `+chatScheduleColumns+` FROM manager_chat_schedules WHERE id=$1 AND `+scheduleOwner+` FOR UPDATE`, scheduleOwnerArgs(scope, q.ID)...))
 	if err != nil {
 		return err
 	}
@@ -140,15 +197,16 @@ func updateChatSchedule(ctx context.Context, tx *sql.Tx, scope service.Delegatio
 		return err
 	}
 	_, err = tx.ExecContext(ctx, `UPDATE manager_chat_schedules SET instruction=COALESCE(NULLIF($2,''),instruction),title=COALESCE($3,title),rule=$4,next_due=$5,status=$6,version=version+1,
- authorization_input_id=CASE WHEN $2<>'' AND $2<>instruction THEN $7 ELSE authorization_input_id END
- WHERE id=$1`, q.ID, q.Instruction, q.Title, raw, next, status, scope.InputID)
+ authorization_input_id=CASE WHEN $2<>'' AND $2<>instruction THEN $7 ELSE authorization_input_id END,
+ owner_trigger_version=CASE WHEN $2<>'' AND $2<>instruction AND owner_trigger_id IS NOT NULL THEN $8 ELSE owner_trigger_version END
+ WHERE id=$1`, q.ID, q.Instruction, q.Title, raw, next, status, scope.InputID, scope.TriggerVersion)
 	return err
 }
 
 func (s *Store) ListChatSchedules(ctx context.Context, scope service.DelegationScope, id string) ([]service.ChatSchedule, error) {
 	out := []service.ChatSchedule{}
-	err := s.WithSession(ctx, chatScheduleSource(scope), func(base service.SessionTx) error {
-		t := base.(*sessionTx)
+	err := s.withScheduleSession(ctx, scope, func(t *sessionTx, scope service.DelegationScope) error {
+		ctx := t.ctx
 		if id != "" {
 			v, err := readChatSchedule(ctx, t.tx, scope, id)
 			if err != nil {
@@ -158,7 +216,7 @@ func (s *Store) ListChatSchedules(ctx context.Context, scope service.DelegationS
 			out = []service.ChatSchedule{v}
 			return err
 		}
-		rows, err := t.tx.QueryContext(ctx, `SELECT `+chatScheduleColumns+` FROM manager_chat_schedules WHERE workspace_id=$1 AND source_session_id=$2 AND actor_id=$3 ORDER BY (status='active') DESC,created_at DESC,id DESC LIMIT 50`, scope.WorkspaceID, scope.Identity.SessionID, scope.ActorID)
+		rows, err := t.tx.QueryContext(ctx, `SELECT `+chatScheduleColumns+` FROM manager_chat_schedules WHERE ($1::text='') AND `+scheduleOwner+` ORDER BY (status='active') DESC,created_at DESC,id DESC LIMIT 50`, scheduleOwnerArgs(scope, "")...)
 		if err != nil {
 			return err
 		}
@@ -232,7 +290,14 @@ func (s *Store) LoadChatScheduleDispatch(ctx context.Context, id string, tick se
  WHERE p.id=$1 AND p.status='active' AND p.version=$2 AND p.next_due=$3`, id, tick.Version, tick.ExpectedDue).
 		Scan(&p.Scope.WorkspaceID, &p.Scope.ActorID, &p.Scope.Identity.SessionID, &p.Scope.InputID, &p.Scope.ConversationID, &p.Scope.AgentID, &p.Title, &p.Instruction, &rule, &ids, &paths, &principal, &generation, &group, &p.Now)
 	if errors.Is(err, sql.ErrNoRows) {
-		return nil, nil
+		err = s.DB.QueryRowContext(ctx, `SELECT p.workspace_id,src.agent_id,p.source_session_id,COALESCE(p.authorization_input_id,p.source_input_id),
+ p.task_space_id,p.owner_trigger_id,p.owner_trigger_version,p.title,p.instruction,p.rule,p.attachment_ids,p.attachment_paths,clock_timestamp()
+ FROM manager_chat_schedules p JOIN manager_sessions src ON src.id=p.source_session_id
+ WHERE p.id=$1 AND p.status='active' AND p.version=$2 AND p.next_due=$3 AND p.owner_trigger_id IS NOT NULL`, id, tick.Version, tick.ExpectedDue).
+			Scan(&p.Scope.WorkspaceID, &p.Scope.AgentID, &p.Scope.Identity.SessionID, &p.Scope.InputID, &p.Scope.TaskSpaceID, &p.Scope.TriggerID, &p.Scope.TriggerVersion, &p.Title, &p.Instruction, &rule, &ids, &paths, &p.Now)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, nil
+		}
 	}
 	if err != nil {
 		return nil, err

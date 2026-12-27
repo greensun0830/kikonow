@@ -1,5 +1,5 @@
 {
-  "description": "为用户已交办、尚无任务卡的新工作，在开工前建卡，不论之后由主对话直办还是转后台。返回稳定 task_id 和 plan_version；未提供步骤时为 \"0\"。不必先拟执行计划或验收标准。多个明确独立、需要分别推进和回告的对象分开建卡；续办原任务不另建。用户只要求记下待办、暂不执行时填 defer_start=true，保存后等用户明确启动。",
+  "description": "为用户已交办、尚无任务卡的新工作，在开工前建卡，不论之后由主对话直办还是转后台。返回稳定 task_id 和 plan_version；未提供步骤时为 \"0\"。不必先拟执行计划或验收标准。多个明确独立、需要分别推进和回告的对象分开建卡；续办原任务不另建。后台执行遇到已获授权、需要独立推进的新目标可另建任务卡并直接派生同会话或同任务空间的执行 Session，不替换当前卡；源任务权限不扩大。主对话用户只要求记下待办、暂不执行时填 defer_start=true，保存后等用户明确启动。",
   "source": {
     "registration": "backend/internal/manager/mcp/workitems/http.go",
     "implementation": "backend/internal/manager/repository/work_items.go"
