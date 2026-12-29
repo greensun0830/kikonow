@@ -41,7 +41,7 @@ func TestBuiltinTemplateCardsCompleteAndAligned(t *testing.T) {
 		if card == nil {
 			t.Fatalf("missing template card for %q", entry.Key)
 		}
-		for _, locale := range []string{"zh-tw", "en", "ja", "ar"} {
+		for _, locale := range []string{"zh-tw", "en", "ja", "ar", "vi"} {
 			copyLocale, ok := card.Locales[locale]
 			if !ok {
 				t.Fatalf("template %q missing %s locale copy", entry.Key, locale)
@@ -71,6 +71,8 @@ func TestBuiltinTemplateCardsCompleteAndAligned(t *testing.T) {
 					wantTag = def.JA
 				case "ar":
 					wantTag = def.AR
+				case "vi":
+					wantTag = def.VI
 				}
 				if !ok || tag != wantTag {
 					t.Fatalf("template %q %s tag[%d] = %q, want %q for canonical tag %q", entry.Key, locale, idx, tag, wantTag, entry.Content.Tags[idx])
@@ -166,6 +168,9 @@ func TestMatchingTemplateKeys(t *testing.T) {
 		{"محلل بيانات الأعمال", []string{"business-analyst"}},
 		{"قاعدة المعرفة", []string{"feedback-analyst", "meeting-coordinator"}},
 		{"Git والشيفرة", []string{"release-assistant"}},
+		{"PHÂN TÍCH DỮ LIỆU KINH DOANH", []string{"business-analyst"}},
+		{"Kho kiến thức", []string{"feedback-analyst", "meeting-coordinator"}},
+		{"Git và mã nguồn", []string{"release-assistant"}},
 	}
 	for _, tc := range cases {
 		got := MatchingTemplateKeys(tc.query)
@@ -193,6 +198,9 @@ func TestResourceCardsHighlightsEN(t *testing.T) {
 			if strings.TrimSpace(card.SummaryAR) == "" || strings.TrimSpace(card.HighlightsAR) == "" {
 				t.Fatalf("resource card %s/%s missing Arabic summary/highlights", kind, key)
 			}
+			if strings.TrimSpace(card.SummaryVI) == "" || strings.TrimSpace(card.HighlightsVI) == "" {
+				t.Fatalf("resource card %s/%s missing Vietnamese summary/highlights", kind, key)
+			}
 		}
 	}
 
@@ -211,6 +219,12 @@ func TestResourceCardsHighlightsEN(t *testing.T) {
 	if got := MatchingCardKeys("skill", "فروقات التسوية"); !slices.Contains(got, "reconciliation") {
 		t.Fatalf("MatchingCardKeys(skill, Arabic reconciliation) = %v, want reconciliation", got)
 	}
+	if got := MatchingCardKeys("skill", "BẢNG CHÊNH LỆCH ĐỐI SOÁT"); !slices.Contains(got, "reconciliation") {
+		t.Fatalf("MatchingCardKeys(skill, Vietnamese reconciliation) = %v, want reconciliation", got)
+	}
+	if got := MatchingCardKeys("skill", "tách âm thanh"); !slices.Contains(got, "ffmpeg-media") {
+		t.Fatalf("MatchingCardKeys(skill, Vietnamese media) = %v, want ffmpeg-media", got)
+	}
 	if got := MatchingCardKeys("plugin", "sitemaps & crawling"); !slices.Contains(got, "tavily") {
 		t.Fatalf("MatchingCardKeys(plugin, sitemaps & crawling) = %v, want tavily", got)
 	}
@@ -225,5 +239,8 @@ func TestResourceCardsHighlightsEN(t *testing.T) {
 	}
 	if got := MatchingCardKeys("plugin", "تخطيط زيارات العملاء"); !slices.Contains(got, "amap") {
 		t.Fatalf("MatchingCardKeys(plugin, Arabic amap) = %v, want amap", got)
+	}
+	if got := MatchingCardKeys("plugin", "lên kế hoạch gặp khách hàng"); !slices.Contains(got, "amap") {
+		t.Fatalf("MatchingCardKeys(plugin, Vietnamese amap) = %v, want amap", got)
 	}
 }

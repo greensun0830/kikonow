@@ -10,11 +10,13 @@ ResourceCard:
     summary_en: {type: string}
     summary_ja: {type: string}
     summary_ar: {type: string}
+    summary_vi: {type: string}
     highlights: {type: string}
     highlights_zh_tw: {type: string}
     highlights_en: {type: string}
     highlights_ja: {type: string}
     highlights_ar: {type: string}
+    highlights_vi: {type: string}
 Publish:
   type: object
   additionalProperties: false

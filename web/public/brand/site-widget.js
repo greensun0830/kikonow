@@ -30,7 +30,21 @@
     return ((document.documentElement && document.documentElement.lang) || '').toLowerCase().indexOf('ar') === 0;
   }
 
+  function isVi() {
+    return ((document.documentElement && document.documentElement.lang) || '').toLowerCase().indexOf('vi') === 0;
+  }
+
   function labels() {
+    if (isVi()) {
+      return {
+        fab: 'Liên hệ', title: 'Liên hệ',
+        subtitle: 'Quét mã QR để tham gia nhóm WeChat hoặc liên hệ với chúng tôi qua các kênh bên dưới.',
+        wechatGroup: 'Nhóm WeChat', wechatHint: 'Quét mã bằng WeChat hoặc WeCom để tham gia.',
+        contacts: 'Thông tin liên hệ', kindEmail: 'Email', kindPhone: 'Điện thoại',
+        sendEmail: 'Gửi email', callPhone: 'Gọi điện', copy: 'Sao chép', copied: 'Đã sao chép',
+        company: 'Công ty', close: 'Đóng', qrAlt: 'Mã QR nhóm WeChat'
+      };
+    }
     if (isZhTw()) {
       return {
         fab: '聯絡我們',
@@ -556,7 +570,7 @@
 
       legalDocs.forEach(function (doc) {
         var legalA = document.createElement('a');
-        legalA.href = '/legal/' + encodeURIComponent(doc.slug) + (zh ? '' : zhTw ? '?lang=zh-tw' : isKo() ? '?lang=ko' : isJa() ? '?lang=ja' : isAr() ? '?lang=ar' : '?lang=en');
+        legalA.href = '/legal/' + encodeURIComponent(doc.slug) + (zh ? '' : zhTw ? '?lang=zh-tw' : isKo() ? '?lang=ko' : isJa() ? '?lang=ja' : isAr() ? '?lang=ar' : isVi() ? '?lang=vi' : '?lang=en');
         legalA.textContent = (zh || zhTw) ? (doc.title_zh || doc.title_en) : (doc.title_en || doc.title_zh);
         legalA.setAttribute('data-kiko-site-legal', doc.slug);
         el.appendChild(legalA);

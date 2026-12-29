@@ -37,6 +37,7 @@ type TemplateTagDef struct {
 	EN        string
 	JA        string
 	AR        string
+	VI        string
 }
 
 var templateIndustryDefs = []TemplateIndustryDef{
@@ -141,26 +142,26 @@ var legacyTemplateCategories = map[string][]string{
 
 var templateTagDefs = []TemplateTagDef{
 	// Dimension 1: 核心能力 (capability)
-	{Tag: "数据分析", Dimension: TagDimensionCapability, ZHTW: "資料分析", EN: "Data Analysis", JA: "データ分析", AR: "تحليل البيانات"},
-	{Tag: "文案创作", Dimension: TagDimensionCapability, ZHTW: "文案創作", EN: "Copywriting", JA: "コピーライティング", AR: "كتابة المحتوى"},
-	{Tag: "视觉视频", Dimension: TagDimensionCapability, ZHTW: "視覺影片", EN: "Visual & Video", JA: "ビジュアル・動画", AR: "البصريات والفيديو"},
-	{Tag: "代码研发", Dimension: TagDimensionCapability, ZHTW: "程式研發", EN: "Coding & Dev", JA: "開発・コード", AR: "البرمجة والتطوير"},
-	{Tag: "情报调研", Dimension: TagDimensionCapability, ZHTW: "情報調研", EN: "Research & Intel", JA: "リサーチ・調査", AR: "الأبحاث والمعلومات"},
-	{Tag: "流程跟进", Dimension: TagDimensionCapability, ZHTW: "流程追蹤", EN: "Workflow & Tracking", JA: "業務フォロー", AR: "متابعة سير العمل"},
+	{Tag: "数据分析", Dimension: TagDimensionCapability, ZHTW: "資料分析", EN: "Data Analysis", JA: "データ分析", AR: "تحليل البيانات", VI: "Phân tích dữ liệu"},
+	{Tag: "文案创作", Dimension: TagDimensionCapability, ZHTW: "文案創作", EN: "Copywriting", JA: "コピーライティング", AR: "كتابة المحتوى", VI: "Viết nội dung"},
+	{Tag: "视觉视频", Dimension: TagDimensionCapability, ZHTW: "視覺影片", EN: "Visual & Video", JA: "ビジュアル・動画", AR: "البصريات والفيديو", VI: "Hình ảnh và video"},
+	{Tag: "代码研发", Dimension: TagDimensionCapability, ZHTW: "程式研發", EN: "Coding & Dev", JA: "開発・コード", AR: "البرمجة والتطوير", VI: "Lập trình và phát triển"},
+	{Tag: "情报调研", Dimension: TagDimensionCapability, ZHTW: "情報調研", EN: "Research & Intel", JA: "リサーチ・調査", AR: "الأبحاث والمعلومات", VI: "Nghiên cứu thông tin"},
+	{Tag: "流程跟进", Dimension: TagDimensionCapability, ZHTW: "流程追蹤", EN: "Workflow & Tracking", JA: "業務フォロー", AR: "متابعة سير العمل", VI: "Theo dõi quy trình"},
 	// Dimension 2: 协作方式 (collaboration)
-	{Tag: "定时巡检", Dimension: TagDimensionCollaboration, ZHTW: "定時巡檢", EN: "Scheduled Patrol", JA: "定期巡回", AR: "فحص مجدول"},
-	{Tag: "人工审批", Dimension: TagDimensionCollaboration, ZHTW: "人工簽核", EN: "Human Approval", JA: "人の承認", AR: "موافقة بشرية"},
-	{Tag: "多渠道分发", Dimension: TagDimensionCollaboration, ZHTW: "多管道分發", EN: "Multi-Channel", JA: "マルチチャネル配信", AR: "متعدد القنوات"},
-	{Tag: "并行处理", Dimension: TagDimensionCollaboration, ZHTW: "並行處理", EN: "Parallel Tasks", JA: "並列タスク", AR: "مهام متوازية"},
-	{Tag: "知识沉淀", Dimension: TagDimensionCollaboration, ZHTW: "知識沉澱", EN: "Knowledge Base", JA: "ナレッジ蓄積", AR: "قاعدة المعرفة"},
+	{Tag: "定时巡检", Dimension: TagDimensionCollaboration, ZHTW: "定時巡檢", EN: "Scheduled Patrol", JA: "定期巡回", AR: "فحص مجدول", VI: "Kiểm tra định kỳ"},
+	{Tag: "人工审批", Dimension: TagDimensionCollaboration, ZHTW: "人工簽核", EN: "Human Approval", JA: "人の承認", AR: "موافقة بشرية", VI: "Phê duyệt thủ công"},
+	{Tag: "多渠道分发", Dimension: TagDimensionCollaboration, ZHTW: "多管道分發", EN: "Multi-Channel", JA: "マルチチャネル配信", AR: "متعدد القنوات", VI: "Phân phối đa kênh"},
+	{Tag: "并行处理", Dimension: TagDimensionCollaboration, ZHTW: "並行處理", EN: "Parallel Tasks", JA: "並列タスク", AR: "مهام متوازية", VI: "Xử lý song song"},
+	{Tag: "知识沉淀", Dimension: TagDimensionCollaboration, ZHTW: "知識沉澱", EN: "Knowledge Base", JA: "ナレッジ蓄積", AR: "قاعدة المعرفة", VI: "Kho kiến thức"},
 	// Dimension 3: 工具生态 (ecosystem)
-	{Tag: "开箱即用", Dimension: TagDimensionEcosystem, ZHTW: "開箱即用", EN: "Ready to Use", JA: "すぐ使える", AR: "جاهز للاستخدام"},
-	{Tag: "表格与PPT", Dimension: TagDimensionEcosystem, ZHTW: "表格與PPT", EN: "Excel & PPT", JA: "Excel・PPT", AR: "Excel وPPT"},
-	{Tag: "IM与文档", Dimension: TagDimensionEcosystem, ZHTW: "IM與文件", EN: "IM & Docs", JA: "IM・ドキュメント", AR: "المراسلة والمستندات"},
-	{Tag: "代码与仓库", Dimension: TagDimensionEcosystem, ZHTW: "程式碼與儲存庫", EN: "Git & Code", JA: "Git・リポジトリ", AR: "Git والشيفرة"},
-	{Tag: "CRM与地图", Dimension: TagDimensionEcosystem, ZHTW: "CRM與地圖", EN: "CRM & Maps", JA: "CRM・地図", AR: "CRM والخرائط"},
-	{Tag: "联网与行情", Dimension: TagDimensionEcosystem, ZHTW: "聯網與行情", EN: "Web & Market Data", JA: "Web・市況データ", AR: "الويب وبيانات السوق"},
-	{Tag: "多模态生成", Dimension: TagDimensionEcosystem, ZHTW: "多模態生成", EN: "Image & Video AI", JA: "画像・動画生成AI", AR: "ذكاء الصور والفيديو"},
+	{Tag: "开箱即用", Dimension: TagDimensionEcosystem, ZHTW: "開箱即用", EN: "Ready to Use", JA: "すぐ使える", AR: "جاهز للاستخدام", VI: "Dùng ngay"},
+	{Tag: "表格与PPT", Dimension: TagDimensionEcosystem, ZHTW: "表格與PPT", EN: "Excel & PPT", JA: "Excel・PPT", AR: "Excel وPPT", VI: "Excel và PowerPoint"},
+	{Tag: "IM与文档", Dimension: TagDimensionEcosystem, ZHTW: "IM與文件", EN: "IM & Docs", JA: "IM・ドキュメント", AR: "المراسلة والمستندات", VI: "Nhắn tin và tài liệu"},
+	{Tag: "代码与仓库", Dimension: TagDimensionEcosystem, ZHTW: "程式碼與儲存庫", EN: "Git & Code", JA: "Git・リポジトリ", AR: "Git والشيفرة", VI: "Git và mã nguồn"},
+	{Tag: "CRM与地图", Dimension: TagDimensionEcosystem, ZHTW: "CRM與地圖", EN: "CRM & Maps", JA: "CRM・地図", AR: "CRM والخرائط", VI: "CRM và bản đồ"},
+	{Tag: "联网与行情", Dimension: TagDimensionEcosystem, ZHTW: "聯網與行情", EN: "Web & Market Data", JA: "Web・市況データ", AR: "الويب وبيانات السوق", VI: "Web và dữ liệu thị trường"},
+	{Tag: "多模态生成", Dimension: TagDimensionEcosystem, ZHTW: "多模態生成", EN: "Image & Video AI", JA: "画像・動画生成AI", AR: "ذكاء الصور والفيديو", VI: "AI tạo ảnh và video"},
 }
 
 var (

@@ -137,6 +137,7 @@ var reservedLandingPageSegments = map[string]struct{}{
 	"tasks":            {},
 	"templates":        {},
 	"terms":            {},
+	"vi":               {},
 	"webhooks":         {},
 	"zh-tw":            {},
 }

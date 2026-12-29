@@ -21,7 +21,8 @@
   <a href="../zh-TW/README.md">繁體中文</a> ·
   <a href="../ja-JP/README.md">日本語</a> ·
   <a href="../ko-KR/README.md">한국어</a> ·
-  <b>العربية</b>
+  <b>العربية</b> ·
+  <a href="../vi-VN/README.md">Tiếng Việt</a>
 </p>
 
 <p align="center" dir="rtl">

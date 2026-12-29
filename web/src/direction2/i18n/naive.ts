@@ -5,11 +5,13 @@ import {
   dateEnUS,
   dateJaJP,
   dateKoKR,
+  dateViVN,
   dateZhCN,
   dateZhTW,
   enUS,
   jaJP,
   koKR,
+  viVN,
   zhCN,
   zhTW,
   unstableAlertRtl,
@@ -62,6 +64,7 @@ const naiveLocaleMap: Record<string, { locale: NLocale; dateLocale: NDateLocale 
   'ko-KR': { locale: koKR, dateLocale: dateKoKR },
   'ja-JP': { locale: jaJP, dateLocale: dateJaJP },
   'ar-SA': { locale: arDZ, dateLocale: dateArDZ },
+  'vi-VN': { locale: viVN, dateLocale: dateViVN },
 };
 
 type NaiveRtlStyles = NonNullable<ConfigProviderProps['rtl']>;

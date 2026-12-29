@@ -440,6 +440,11 @@ func TestWebFilesServesEnglishLandingAndPublicTemplates(t *testing.T) {
 		"ar/templates/index.html":                     "<!doctype html><html lang=\"ar\" dir=\"rtl\"><h1>قوالب موظفي الذكاء الاصطناعي</h1>",
 		"ar/templates/business-analyst/index.html":    "<!doctype html><html lang=\"ar\" dir=\"rtl\"><h1>محلل بيانات الأعمال</h1>",
 		"ar/templates/business-analyst.md":            "# محلل بيانات الأعمال\n",
+		"vi/index.html":                               "<!doctype html><html lang=\"vi\"><h1>KIKO tiếng Việt</h1>",
+		"vi/angel/index.html":                         "<!doctype html><h1>Doanh nghiệp thiên thần</h1>",
+		"vi/templates/index.html":                     "<!doctype html><h1>Mẫu nhân viên AI</h1>",
+		"vi/templates/business-analyst/index.html":    "<!doctype html><h1>Chuyên viên phân tích dữ liệu</h1>",
+		"vi/templates/business-analyst.md":            "# Chuyên viên phân tích dữ liệu\n",
 	}
 	for rel, body := range files {
 		full := filepath.Join(dir, filepath.FromSlash(rel))
@@ -480,6 +485,9 @@ func TestWebFilesServesEnglishLandingAndPublicTemplates(t *testing.T) {
 		{"/ar", "/ar/"},
 		{"/ar/angel/index.html", "/ar/angel/"},
 		{"/ar/templates/business-analyst", "/ar/templates/business-analyst/"},
+		{"/vi", "/vi/"},
+		{"/vi/angel/index.html", "/vi/angel/"},
+		{"/vi/templates/business-analyst", "/vi/templates/business-analyst/"},
 	} {
 		w := httptest.NewRecorder()
 		handler.ServeHTTP(w, httptest.NewRequest(http.MethodGet, tc.req, nil))
@@ -524,6 +532,11 @@ func TestWebFilesServesEnglishLandingAndPublicTemplates(t *testing.T) {
 		{"/ar/templates/", "text/html; charset=utf-8", "قوالب موظفي الذكاء الاصطناعي"},
 		{"/ar/templates/business-analyst/", "text/html; charset=utf-8", "محلل بيانات الأعمال"},
 		{"/ar/templates/business-analyst.md", "text/markdown; charset=utf-8", "# محلل بيانات الأعمال"},
+		{"/vi/", "text/html; charset=utf-8", "KIKO tiếng Việt"},
+		{"/vi/angel/", "text/html; charset=utf-8", "Doanh nghiệp thiên thần"},
+		{"/vi/templates/", "text/html; charset=utf-8", "Mẫu nhân viên AI"},
+		{"/vi/templates/business-analyst/", "text/html; charset=utf-8", "Chuyên viên phân tích dữ liệu"},
+		{"/vi/templates/business-analyst.md", "text/markdown; charset=utf-8", "# Chuyên viên phân tích dữ liệu"},
 	} {
 		w := httptest.NewRecorder()
 		handler.ServeHTTP(w, httptest.NewRequest(http.MethodGet, tc.path, nil))
@@ -532,7 +545,7 @@ func TestWebFilesServesEnglishLandingAndPublicTemplates(t *testing.T) {
 		}
 	}
 
-	for _, missing := range []string{"/angel/missing/", "/en/angel/missing/", "/templates/missing/", "/en/templates/missing/", "/ko/angel/missing/", "/ko/templates/missing/", "/ja/angel/missing/", "/ja/templates/missing/", "/zh-tw/angel/missing/", "/zh-tw/templates/missing/", "/ar/angel/missing/", "/ar/templates/missing/"} {
+	for _, missing := range []string{"/angel/missing/", "/en/angel/missing/", "/templates/missing/", "/en/templates/missing/", "/ko/angel/missing/", "/ko/templates/missing/", "/ja/angel/missing/", "/ja/templates/missing/", "/zh-tw/angel/missing/", "/zh-tw/templates/missing/", "/ar/angel/missing/", "/ar/templates/missing/", "/vi/angel/missing/", "/vi/templates/missing/"} {
 		w := httptest.NewRecorder()
 		handler.ServeHTTP(w, httptest.NewRequest(http.MethodGet, missing, nil))
 		if w.Code != http.StatusNotFound {

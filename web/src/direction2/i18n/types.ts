@@ -1,4 +1,4 @@
-export type BuiltinLocale = 'zh-CN' | 'zh-TW' | 'en-US' | 'ko-KR' | 'ja-JP' | 'ar-SA';
+export type BuiltinLocale = 'zh-CN' | 'zh-TW' | 'en-US' | 'ko-KR' | 'ja-JP' | 'ar-SA' | 'vi-VN';
 export type LocaleCode = BuiltinLocale | (string & {});
 export type TextDirection = 'ltr' | 'rtl';
 
@@ -15,7 +15,7 @@ export interface LocaleOption {
   /** Writing direction written to document.documentElement.dir (defaults to "ltr"). */
   dir?: TextDirection;
   /** Maps to backend ResourceCard summary language. */
-  summaryLang: 'zh' | 'zh-TW' | 'en' | 'ja' | 'ar';
+  summaryLang: 'zh' | 'zh-TW' | 'en' | 'ja' | 'ar' | 'vi';
 }
 
 export type MessageParams = Record<string, string | number>;

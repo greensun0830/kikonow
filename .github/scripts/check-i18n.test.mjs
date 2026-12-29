@@ -30,6 +30,7 @@ async function createMinimalReadmeFixture() {
     'docs/ja-JP/README.md',
     'docs/ko-KR/README.md',
     'docs/ar-SA/README.md',
+    'docs/vi-VN/README.md',
     'LICENSE',
     'NOTICE',
     'SECURITY.md',
@@ -65,6 +66,7 @@ test('slugifyHeading matches GitHub anchors for English, Chinese, Japanese, and 
   assert.equal(slugifyHeading('クイックスタート'), 'クイックスタート');
   assert.equal(slugifyHeading('빠른 시작'), '빠른-시작');
   assert.equal(slugifyHeading('البدء السريع'), 'البدء-السريع');
+  assert.equal(slugifyHeading('Bắt đầu nhanh'), 'bắt-đầu-nhanh');
   assert.equal(slugifyHeading('功能状态'), '功能状态');
 });
 
@@ -72,20 +74,22 @@ test('repository passes all multi-language i18n checks (README, docs, landing, c
   const result = runAllI18nChecks(repoRoot);
   assert.deepEqual(result.errors, [], `Unexpected i18n errors:\n${result.errors.join('\n')}`);
   assert.equal(result.ok, true);
-  assert.equal(result.sections.readme.stats.localesChecked, 6);
+  assert.equal(result.sections.readme.stats.localesChecked, 7);
   assert.ok(result.sections.docs.stats.zh_docs >= 12);
   assert.equal(result.sections.docs.stats.zh_docs, result.sections.docs.stats['zh-tw_docs']);
   assert.equal(result.sections.docs.stats.zh_docs, result.sections.docs.stats.en_docs);
   assert.equal(result.sections.docs.stats.zh_docs, result.sections.docs.stats.ko_docs);
   assert.equal(result.sections.docs.stats.zh_docs, result.sections.docs.stats.ja_docs);
   assert.equal(result.sections.docs.stats.zh_docs, result.sections.docs.stats.ar_docs);
+  assert.equal(result.sections.docs.stats.zh_docs, result.sections.docs.stats.vi_docs);
   assert.ok(result.sections.docs.stats.zh_blog >= 8);
   assert.equal(result.sections.docs.stats.zh_blog, result.sections.docs.stats['zh-tw_blog']);
   assert.equal(result.sections.docs.stats.zh_blog, result.sections.docs.stats.en_blog);
   assert.equal(result.sections.docs.stats.zh_blog, result.sections.docs.stats.ko_blog);
   assert.equal(result.sections.docs.stats.zh_blog, result.sections.docs.stats.ja_blog);
   assert.equal(result.sections.docs.stats.zh_blog, result.sections.docs.stats.ar_blog);
-  assert.equal(result.sections.landing.stats.pagesChecked, 12);
+  assert.equal(result.sections.docs.stats.zh_blog, result.sections.docs.stats.vi_blog);
+  assert.equal(result.sections.landing.stats.pagesChecked, 14);
   assert.ok(result.sections.landing.stats.reservedSegments >= 25);
   assert.ok(result.sections.catalog.stats.templates >= 7);
 });
@@ -153,9 +157,9 @@ test('checkReadmeI18n enforces PR diff sync for canonical README edits and bilin
     let res = checkReadmeI18n(dir, { changedFiles: ['README.md'] });
     assert.ok(res.errors.some((e) => e.includes('without updating all README language versions')), res.errors.join('\n'));
 
-    // Editing all 6 READMEs passes.
+    // Editing all 7 READMEs passes.
     res = checkReadmeI18n(dir, {
-      changedFiles: ['README.md', 'docs/zh-CN/README.md', 'docs/zh-TW/README.md', 'docs/ja-JP/README.md', 'docs/ko-KR/README.md', 'docs/ar-SA/README.md'],
+      changedFiles: ['README.md', 'docs/zh-CN/README.md', 'docs/zh-TW/README.md', 'docs/ja-JP/README.md', 'docs/ko-KR/README.md', 'docs/ar-SA/README.md', 'docs/vi-VN/README.md'],
     });
     assert.deepEqual(res.errors, []);
 
@@ -196,15 +200,17 @@ test('checkDocsAndBlogI18n catches missing translationKey pairs and leaked Chine
     await fs.mkdir(path.join(dir, 'web/content/ko/docs'), { recursive: true });
     await fs.mkdir(path.join(dir, 'web/content/ja/docs'), { recursive: true });
     await fs.mkdir(path.join(dir, 'web/content/ar/docs'), { recursive: true });
+    await fs.mkdir(path.join(dir, 'web/content/vi/docs'), { recursive: true });
     await fs.mkdir(path.join(dir, 'web/content/zh/blog'), { recursive: true });
     await fs.mkdir(path.join(dir, 'web/content/zh-tw/blog'), { recursive: true });
     await fs.mkdir(path.join(dir, 'web/content/en/blog'), { recursive: true });
     await fs.mkdir(path.join(dir, 'web/content/ko/blog'), { recursive: true });
     await fs.mkdir(path.join(dir, 'web/content/ja/blog'), { recursive: true });
     await fs.mkdir(path.join(dir, 'web/content/ar/blog'), { recursive: true });
+    await fs.mkdir(path.join(dir, 'web/content/vi/blog'), { recursive: true });
     await fs.writeFile(
       path.join(dir, 'web/content/site.config.json'),
-      JSON.stringify({ locales: { zh: {}, 'zh-tw': {}, en: {}, ko: {}, ja: {}, ar: {} } }),
+      JSON.stringify({ locales: { zh: {}, 'zh-tw': {}, en: {}, ko: {}, ja: {}, ar: {}, vi: {} } }),
       'utf8',
     );
     await fs.writeFile(
@@ -225,9 +231,10 @@ test('checkDocsAndBlogI18n catches missing translationKey pairs and leaked Chine
     await fs.writeFile(path.join(dir, 'web/content/ko/docs/intro.md'), '---\ntitle: "소개"\ntranslationKey: "doc-intro"\n---\n\n한국어 내용.\n', 'utf8');
     await fs.writeFile(path.join(dir, 'web/content/ja/docs/intro.md'), '---\ntitle: "概要"\ntranslationKey: "doc-intro"\n---\n\n日本語の本文です。\n', 'utf8');
     await fs.writeFile(path.join(dir, 'web/content/ar/docs/intro.md'), '---\ntitle: "مقدمة"\ntranslationKey: "doc-intro"\n---\n\nمحتوى عربي للمنصة.\n', 'utf8');
+    await fs.writeFile(path.join(dir, 'web/content/vi/docs/intro.md'), '---\ntitle: "Giới thiệu"\ntranslationKey: "doc-intro"\n---\n\nNội dung tiếng Việt.\n', 'utf8');
     assert.deepEqual(checkDocsAndBlogI18n(dir).errors, []);
 
-    // Add orphan zh blog post without ZH-TW/EN/KO/JA/AR counterparts.
+    // Add orphan zh blog post without ZH-TW/EN/KO/JA/AR/VI counterparts.
     await fs.writeFile(
       path.join(dir, 'web/content/zh/blog/orphan.md'),
       '---\ntitle: "孤儿文章"\ntranslationKey: "blog-orphan"\n---\n\n正文。\n',
@@ -239,6 +246,8 @@ test('checkDocsAndBlogI18n catches missing translationKey pairs and leaked Chine
     assert.ok(res.errors.some((e) => e.includes('has no Korean counterpart')), res.errors.join('\n'));
     assert.ok(res.errors.some((e) => e.includes('has no Japanese counterpart')), res.errors.join('\n'));
     assert.ok(res.errors.some((e) => e.includes('has no Arabic counterpart')), res.errors.join('\n'));
+
+    assert.ok(res.errors.some((e) => e.includes('has no Vietnamese counterpart')), res.errors.join('\n'));
 
     // Add EN blog post with leaked bare Chinese text.
     await fs.writeFile(
@@ -271,6 +280,8 @@ test('checkLandingPagesI18n catches mirror drift and backend/web reserved segmen
       'web/content/ja/angel.html',
       'web/content/ar/landing.html',
       'web/content/ar/angel.html',
+      'web/content/vi/landing.html',
+      'web/content/vi/angel.html',
       'backend/internal/platform/service/landing_page_settings.go',
       'web/src/direction2/views/PlatformLandingPageSettings.vue',
     ]) {
@@ -302,6 +313,13 @@ test('checkLandingPagesI18n catches mirror drift and backend/web reserved segmen
     await fs.writeFile(path.join(dir, 'landing.en.html'), enLanding, 'utf8');
     await fs.writeFile(path.join(dir, 'web/content/en/landing.html'), enLanding, 'utf8');
 
+    const viAngel = path.join(dir, 'web/content/vi/angel.html');
+    const origVi = await fs.readFile(viAngel, 'utf8');
+    await fs.writeFile(viAngel, origVi.replace('hreflang="vi"', 'hreflang="en"'), 'utf8');
+    res = checkLandingPagesI18n(dir);
+    assert.ok(res.errors.some((e) => e.includes('missing hreflang="vi"')), res.errors.join('\n'));
+    await fs.writeFile(viAngel, origVi, 'utf8');
+
     // Removing dir="rtl" from Arabic landing page fails RTL check.
     const arLandingPath = path.join(dir, 'web/content/ar/landing.html');
     const origArLanding = await fs.readFile(arLandingPath, 'utf8');
@@ -327,6 +345,12 @@ test('checkCatalogI18n catches backend/web template key drift and Chinese leaks 
     }
     await copyFileInto(path.join(repoRoot, 'web/content/templates.json'), path.join(dir, 'web/content/templates.json'));
     assert.deepEqual(checkCatalogI18n(dir).errors, []);
+
+    const catalogPath = path.join(dir, 'web/content/templates.json');
+    const catalog = JSON.parse(await fs.readFile(catalogPath, 'utf8'));
+    delete catalog.templates[0].vi;
+    await fs.writeFile(catalogPath, JSON.stringify(catalog));
+    assert.ok(checkCatalogI18n(dir).errors.some((e) => e.includes('missing "vi" locale object')));
 
     // Add an extra backend template without updating web/content/templates.json.
     await fs.writeFile(
