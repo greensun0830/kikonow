@@ -87,6 +87,19 @@ import arSettings from './locales/ar-SA/settings';
 import arApi from './locales/ar-SA/api';
 import arHome from './locales/ar-SA/home';
 
+import viCommon from './locales/vi-VN/common';
+import viShell from './locales/vi-VN/shell';
+import viMarket from './locales/vi-VN/market';
+import viChat from './locales/vi-VN/chat';
+import viTasks from './locales/vi-VN/tasks';
+import viWorkforce from './locales/vi-VN/workforce';
+import viChannels from './locales/vi-VN/channels';
+import viTriggers from './locales/vi-VN/triggers';
+import viResources from './locales/vi-VN/resources';
+import viSettings from './locales/vi-VN/settings';
+import viApi from './locales/vi-VN/api';
+import viHome from './locales/vi-VN/home';
+
 export type {
   BuiltinLocale,
   LocaleCode,
@@ -167,6 +180,14 @@ const BUILTIN_LOCALE_OPTIONS: readonly LocaleOption[] = [
     intlLocale: 'ar-SA',
     dir: 'rtl',
     summaryLang: 'ar',
+  },
+  {
+    code: 'vi-VN',
+    shortLabel: 'VI',
+    label: 'Tiếng Việt',
+    htmlLang: 'vi',
+    intlLocale: 'vi-VN',
+    summaryLang: 'vi',
   },
 ];
 
@@ -267,9 +288,38 @@ const messageRegistry: Record<string, MessageDictionary> = {
     api: arApi,
     home: arHome,
   }),
+  'vi-VN': buildBundle({
+    common: viCommon,
+    shell: viShell,
+    market: viMarket,
+    chat: viChat,
+    tasks: viTasks,
+    workforce: viWorkforce,
+    channels: viChannels,
+    triggers: viTriggers,
+    resources: viResources,
+    settings: viSettings,
+    api: viApi,
+    home: viHome,
+  }),
 };
 
 const registryRevision = ref(0);
+
+// Public site paths and ?lang= use short codes, independently of Intl and catalog locales.
+const siteLanguages: Record<BuiltinLocale, string> = {
+  'zh-CN': 'zh',
+  'zh-TW': 'zh-tw',
+  'en-US': 'en',
+  'ko-KR': 'ko',
+  'ja-JP': 'ja',
+  'ar-SA': 'ar',
+  'vi-VN': 'vi',
+};
+
+function siteLanguage(locale: LocaleCode): string | undefined {
+  return Object.hasOwn(siteLanguages, locale) ? siteLanguages[locale as BuiltinLocale] : undefined;
+}
 
 function getStorage(): Storage | null {
   try {
@@ -390,20 +440,9 @@ function readReferrerLocale(): LocaleCode | null {
     }
     const refUrl = new URL(document.referrer);
     if (refUrl.origin !== window.location.origin) return null;
-    if (refUrl.pathname === '/zh-tw' || refUrl.pathname.startsWith('/zh-tw/')) {
-      return 'zh-TW';
-    }
-    if (refUrl.pathname === '/en' || refUrl.pathname.startsWith('/en/')) {
-      return 'en-US';
-    }
-    if (refUrl.pathname === '/ko' || refUrl.pathname.startsWith('/ko/')) {
-      return 'ko-KR';
-    }
-    if (refUrl.pathname === '/ja' || refUrl.pathname.startsWith('/ja/')) {
-      return 'ja-JP';
-    }
-    if (refUrl.pathname === '/ar' || refUrl.pathname.startsWith('/ar/')) {
-      return 'ar-SA';
+    const segment = refUrl.pathname.split('/')[1];
+    for (const [locale, language] of Object.entries(siteLanguages)) {
+      if (locale !== 'zh-CN' && language === segment) return locale;
     }
   } catch {
     return null;
@@ -465,7 +504,7 @@ export const documentDir: ComputedRef<TextDirection> = computed(
   () => getLocaleOption(currentLocale.value).dir ?? 'ltr',
 );
 export const isRtl: ComputedRef<boolean> = computed(() => documentDir.value === 'rtl');
-export const summaryLanguage: ComputedRef<'zh' | 'zh-TW' | 'en' | 'ja' | 'ar'> = computed(
+export const summaryLanguage: ComputedRef<LocaleOption['summaryLang']> = computed(
   () => getLocaleOption(currentLocale.value).summaryLang,
 );
 
@@ -487,23 +526,15 @@ export function setLocale(next: LocaleCode, options: SetLocaleOptions = {}): Loc
     try {
       if (typeof window !== 'undefined' && window.location && window.history?.replaceState) {
         const url = new URL(window.location.href);
-        if (url.searchParams.has('lang')) {
-          url.searchParams.set(
-            'lang',
-            normalized === 'en-US'
-              ? 'en'
-              : normalized === 'zh-CN'
-                ? 'zh'
-                : normalized === 'zh-TW'
-                  ? 'zh-tw'
-                  : normalized === 'ko-KR'
-                    ? 'ko'
-                    : normalized === 'ja-JP'
-                      ? 'ja'
-                      : normalized === 'ar-SA'
-                        ? 'ar'
-                        : normalized,
-          );
+        const language = siteLanguage(normalized) ?? normalized;
+        const queryStart = url.hash.indexOf('?');
+        const hashParams = new URLSearchParams(queryStart < 0 ? '' : url.hash.slice(queryStart + 1));
+        if (url.searchParams.has('lang') || hashParams.has('lang')) {
+          if (url.searchParams.has('lang')) url.searchParams.set('lang', language);
+          if (hashParams.has('lang')) {
+            hashParams.set('lang', language);
+            url.hash = `${url.hash.slice(0, queryStart)}?${hashParams}`;
+          }
           window.history.replaceState(window.history.state, '', url.toString());
         }
       }
@@ -629,94 +660,32 @@ export function listSeparator(): string {
   return ', ';
 }
 
-function normalizeSubPath(subPath: string): string {
-  return subPath.replace(/^\/+/, '');
+function sitePrefix(locale: LocaleCode): string {
+  return locale === 'zh-CN' ? '/' : `/${siteLanguage(locale) ?? 'en'}/`;
 }
 
 export function landingUrl(locale: LocaleCode = currentLocale.value): string {
-  if (locale === 'zh-CN') return '/about/';
-  if (locale === 'zh-TW') return '/zh-tw/';
-  if (locale === 'ko-KR') return '/ko/';
-  if (locale === 'ja-JP') return '/ja/';
-  if (locale === 'ar-SA') return '/ar/';
-  return '/en/';
+  return locale === 'zh-CN' ? '/about/' : sitePrefix(locale);
 }
 
 export function angelUrl(locale: LocaleCode = currentLocale.value): string {
-  if (locale === 'zh-CN') return '/angel/';
-  if (locale === 'zh-TW') return '/zh-tw/angel/';
-  if (locale === 'ko-KR') return '/ko/angel/';
-  if (locale === 'ja-JP') return '/ja/angel/';
-  if (locale === 'ar-SA') return '/ar/angel/';
-  return '/en/angel/';
+  return `${sitePrefix(locale)}angel/`;
 }
 
 export function docsUrl(subPath = '', locale: LocaleCode = currentLocale.value): string {
-  const prefix =
-    locale === 'zh-CN'
-      ? '/docs/'
-      : locale === 'zh-TW'
-        ? '/zh-tw/docs/'
-        : locale === 'ko-KR'
-          ? '/ko/docs/'
-          : locale === 'ja-JP'
-            ? '/ja/docs/'
-            : locale === 'ar-SA'
-              ? '/ar/docs/'
-              : '/en/docs/';
-  const clean = normalizeSubPath(subPath);
-  return clean ? `${prefix}${clean}` : prefix;
+  return `${sitePrefix(locale)}docs/${subPath.replace(/^\/+/, '')}`;
 }
 
 export function blogUrl(subPath = '', locale: LocaleCode = currentLocale.value): string {
-  const prefix =
-    locale === 'zh-CN'
-      ? '/blog/'
-      : locale === 'zh-TW'
-        ? '/zh-tw/blog/'
-        : locale === 'ko-KR'
-          ? '/ko/blog/'
-          : locale === 'ja-JP'
-            ? '/ja/blog/'
-            : locale === 'ar-SA'
-              ? '/ar/blog/'
-              : '/en/blog/';
-  const clean = normalizeSubPath(subPath);
-  return clean ? `${prefix}${clean}` : prefix;
+  return `${sitePrefix(locale)}blog/${subPath.replace(/^\/+/, '')}`;
 }
 
 export function templatesUrl(subPath = '', locale: LocaleCode = currentLocale.value): string {
-  const prefix =
-    locale === 'zh-CN'
-      ? '/templates/'
-      : locale === 'zh-TW'
-        ? '/zh-tw/templates/'
-        : locale === 'ko-KR'
-          ? '/ko/templates/'
-          : locale === 'ja-JP'
-            ? '/ja/templates/'
-            : locale === 'ar-SA'
-              ? '/ar/templates/'
-              : '/en/templates/';
-  const clean = normalizeSubPath(subPath);
-  return clean ? `${prefix}${clean}` : prefix;
+  return `${sitePrefix(locale)}templates/${subPath.replace(/^\/+/, '')}`;
 }
 
 export function withLangQuery(url: string, locale: LocaleCode = currentLocale.value): string {
-  const code =
-    locale === 'zh-CN'
-      ? 'zh'
-      : locale === 'zh-TW'
-        ? 'zh-tw'
-        : locale === 'en-US'
-          ? 'en'
-          : locale === 'ko-KR'
-            ? 'ko'
-            : locale === 'ja-JP'
-              ? 'ja'
-              : locale === 'ar-SA'
-                ? 'ar'
-                : locale;
+  const code = siteLanguage(locale) ?? locale;
   const [withoutHash = '', hash = ''] = url.split('#');
   const sep = withoutHash.includes('?') ? '&' : '?';
   return `${withoutHash}${sep}lang=${encodeURIComponent(code)}${hash ? `#${hash}` : ''}`;

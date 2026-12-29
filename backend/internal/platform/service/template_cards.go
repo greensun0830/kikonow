@@ -160,6 +160,34 @@ var templateCardCopy = map[string]*TemplateCard{
 					},
 				},
 			},
+			"vi": {
+				Name:              "Chuyên viên phân tích dữ liệu kinh doanh",
+				Role:              "Tổng hợp sổ làm việc Excel, kiểm tra công thức, đối soát các khoản thu và lập báo cáo kinh doanh có thể chỉnh sửa.",
+				Tags:              []string{"Phân tích dữ liệu", "Kiểm tra định kỳ", "Dùng ngay", "Excel và PowerPoint"},
+				Audience:          "Trưởng bộ phận vận hành, nhóm vận hành bán hàng",
+				Deliverables:      "Chi tiết theo mã hàng, tổng hợp chỉ số, kết luận cho cuộc họp đầu ngày",
+				ModelRequirements: "Cần bật một mô hình đã xác minh. Bạn có thể dùng thử ngay với dữ liệu mẫu.",
+				Instruction:       "Trước hết, hãy kiểm tra đơn vị tính, số lượng, đơn giá và các bản ghi còn thiếu. Hãy {{preference}}. Tính lại tổng từ từng dòng dữ liệu, rồi xác định riêng sản phẩm bán được nhiều nhất và sản phẩm có doanh thu cao nhất. Nêu rõ các giả định và giá trị bất thường. Không suy đoán xu hướng từ dữ liệu của một kỳ duy nhất. Ưu tiên tệp đính kèm hiện có, dữ liệu được phép truy cập và tiêu chí mặc định. Khi đã đủ thông tin, hãy thực hiện ngay và ghi “Chưa rõ” cho các trường còn thiếu.",
+				Parameters: map[string]TemplateParamCopy{
+					"preference": {
+						Label:   "Cách tính",
+						Default: "tính theo doanh thu từng sản phẩm, làm tròn đến hai chữ số thập phân",
+					},
+				},
+				Packages: map[string]TemplatePackageCopy{
+					"core": {
+						Name:        "Gói cơ bản",
+						Description: "Tổng hợp sổ làm việc Excel, kiểm tra công thức, đối soát các khoản thu và lập báo cáo kinh doanh có thể chỉnh sửa.",
+					},
+				},
+				Examples: map[string]TemplateExampleCopy{
+					"first_task": {
+						Title:  "Dùng thử lần đầu",
+						Text:   "Sản phẩm A bán được 12 chiếc với đơn giá 99 USD, B bán được 8 chiếc với đơn giá 149 USD, C bán được 5 chiếc với đơn giá 199 USD. Hãy lập báo cáo bán hàng ngắn gọn cho cuộc họp đầu ngày.",
+						Output: "Doanh thu của A là 1.188 USD, B là 1.192 USD và C là 995 USD. Tổng cộng bán được 25 chiếc, thu về 3.375 USD. A bán được nhiều nhất. B có doanh thu cao nhất, hơn A 4 USD.",
+					},
+				},
+			},
 		},
 	},
 	"meeting-coordinator": {
@@ -384,6 +412,61 @@ var templateCardCopy = map[string]*TemplateCard{
 					},
 				},
 			},
+			"vi": {
+				Name:              "Điều phối viên công việc sau cuộc họp",
+				Role:              "Trích xuất quyết định, thời hạn và người phụ trách từ ghi chú cuộc họp và danh sách việc cần làm, kèm liên kết đến tài liệu gốc.",
+				Tags:              []string{"Theo dõi quy trình", "Kho kiến thức", "Dùng ngay", "Nhắn tin và tài liệu"},
+				Audience:          "Quản lý dự án, trưởng nhóm",
+				Deliverables:      "Danh sách quyết định, bảng theo dõi công việc, các việc chưa phân công",
+				ModelRequirements: "Cần bật một mô hình đã xác minh. Bạn có thể dùng thử ngay với dữ liệu mẫu.",
+				Instruction:       "Phân biệt quyết định, đề xuất và cam kết. Khi lập báo cáo, hãy {{preference}}. Với mỗi việc cần làm, hãy ghi rõ người phụ trách, thời hạn, điều kiện tiên quyết và nguồn tham khảo. Khi có cập nhật, chỉ sửa những mục bị ảnh hưởng. Ưu tiên tệp đính kèm hiện có, dữ liệu được phép truy cập và tiêu chí mặc định. Khi đã đủ thông tin, hãy thực hiện ngay và ghi “Chưa rõ” cho các trường còn thiếu.",
+				Parameters: map[string]TemplateParamCopy{
+					"preference": {
+						Label:   "Định dạng báo cáo",
+						Default: "nhóm theo người phụ trách",
+					},
+				},
+				Packages: map[string]TemplatePackageCopy{
+					"core": {
+						Name:        "Gói cơ bản",
+						Description: "Trích xuất quyết định, thời hạn và người phụ trách từ ghi chú cuộc họp và danh sách việc cần làm, kèm liên kết đến tài liệu gốc.",
+					},
+					"feishu": {
+						Name:        "Tài liệu Feishu",
+						Description: "Dùng thông tin xác thực của ứng dụng hoặc quyền do người dùng cấp để tìm kiếm và đọc tài liệu Feishu được phép truy cập ở chế độ chỉ đọc.",
+					},
+					"tencent_meeting": {
+						Name:        "Biên bản Tencent Meeting",
+						Description: "Dùng mã truy cập cá nhân Tencent Meeting để tra cứu các cuộc họp đã kết thúc, bản ghi và biên bản do AI lập.",
+					},
+					"dingtalk": {
+						Name:        "Việc cần làm trên DingTalk",
+						Description: "Kết nối qua URL dịch vụ riêng trên DingTalk MCP Marketplace để tìm việc cần làm theo tiêu chí.",
+					},
+				},
+				Examples: map[string]TemplateExampleCopy{
+					"first_task": {
+						Title:  "Dùng thử lần đầu",
+						Text:   "Nhóm đã chốt chạy thử vào thứ Ba. An sẽ gửi báo giá vào thứ Sáu. Sau khi nhận được báo giá, Minh sẽ lên lịch triển khai. Nhóm cũng đã nhắc đến việc đào tạo khách hàng. Hãy lập bảng theo dõi sau cuộc họp.",
+						Output: "Nhóm quyết định chạy thử vào thứ Ba. An gửi báo giá vào thứ Sáu. Minh lên lịch triển khai sau khi nhận báo giá, ngày cụ thể chưa xác định. Việc đào tạo khách hàng chưa có người phụ trách và thời hạn.",
+					},
+					"try_feishu": {
+						Title:  "Tài liệu Feishu",
+						Text:   "Tóm tắt các quyết định đã chốt trong tài liệu dự án trên Feishu, kèm liên kết đến từng đoạn gốc.",
+						Output: "Trích xuất quyết định, thời hạn và người phụ trách từ ghi chú cuộc họp và danh sách việc cần làm, kèm liên kết đến tài liệu gốc.",
+					},
+					"try_tencent_meeting": {
+						Title:  "Biên bản Tencent Meeting",
+						Text:   "Tổng hợp các việc cần làm và người phụ trách từ những cuộc họp vừa kết thúc.",
+						Output: "Trích xuất quyết định, thời hạn và người phụ trách từ ghi chú cuộc họp và danh sách việc cần làm, kèm liên kết đến tài liệu gốc.",
+					},
+					"try_dingtalk": {
+						Title:  "Việc cần làm trên DingTalk",
+						Text:   "Liệt kê các việc đến hạn hôm nay và các việc đã quá hạn, nhóm theo người phụ trách.",
+						Output: "Trích xuất quyết định, thời hạn và người phụ trách từ ghi chú cuộc họp và danh sách việc cần làm, kèm liên kết đến tài liệu gốc.",
+					},
+				},
+			},
 		},
 	},
 	"customer-followup": {
@@ -569,6 +652,52 @@ var templateCardCopy = map[string]*TemplateCard{
 						Title:  "خرائط Amap",
 						Text:   "احسب مسافة القيادة من محطة قطار شنغهاي هونغتشياو إلى مركز شنغهاي الدولي للمؤتمرات مع نظرة عامة على المسار.",
 						Output: "إعداد ملخصات المتابعة ورصد الفرص البيعية المتوقفة ومسارات زيارة العملاء من السجلات الحالية.",
+					},
+				},
+			},
+			"vi": {
+				Name:              "Trợ lý chăm sóc khách hàng",
+				Role:              "Từ hồ sơ hiện có, tổng hợp tình hình liên hệ khách hàng, liệt kê cơ hội bán hàng bị đình trệ và lên lộ trình gặp khách hàng.",
+				Tags:              []string{"Theo dõi quy trình", "Phê duyệt thủ công", "Dùng ngay", "CRM và bản đồ"},
+				Audience:          "Nhóm bán hàng và nhóm hỗ trợ khách hàng sử dụng sản phẩm hiệu quả",
+				Deliverables:      "Phiếu theo dõi khách hàng, bản nháp tin nhắn, câu hỏi cần xác minh",
+				ModelRequirements: "Cần bật một mô hình đã xác minh. Bạn có thể dùng thử ngay với dữ liệu mẫu.",
+				Instruction:       "Soạn tin nhắn với giọng văn {{preference}}. Phân biệt yêu cầu cụ thể của khách hàng, giả định chưa kiểm chứng và các bước tiếp theo. Không hứa hẹn về tính năng, mức giá hay ngày triển khai khi tài liệu nguồn chưa xác nhận. Luôn chuyển bản nháp cho người dùng xác nhận trước khi gửi. Ưu tiên tệp đính kèm hiện có, dữ liệu được phép truy cập và tiêu chí mặc định. Khi đã đủ thông tin, hãy thực hiện ngay và ghi “Chưa rõ” cho các trường còn thiếu.",
+				Parameters: map[string]TemplateParamCopy{
+					"preference": {
+						Label:   "Giọng văn",
+						Default: "ngắn gọn và chuyên nghiệp",
+					},
+				},
+				Packages: map[string]TemplatePackageCopy{
+					"core": {
+						Name:        "Gói cơ bản",
+						Description: "Từ hồ sơ hiện có, tổng hợp tình hình liên hệ khách hàng, liệt kê cơ hội bán hàng bị đình trệ và lên lộ trình gặp khách hàng.",
+					},
+					"fxiaoke": {
+						Name:        "Fxiaoke CRM",
+						Description: "Dùng điểm cuối MCP và quyền do tổ chức cấp để tra cứu khách hàng, cơ hội bán hàng và nhật ký liên hệ ở chế độ chỉ đọc.",
+					},
+					"amap": {
+						Name:        "Amap",
+						Description: "Nhập khóa API Amap Web Service để tra cứu vị trí cửa hàng, khoảng cách và lộ trình gặp khách hàng.",
+					},
+				},
+				Examples: map[string]TemplateExampleCopy{
+					"first_task": {
+						Title:  "Dùng thử lần đầu",
+						Text:   "Khách hàng muốn thử nghiệm trước với 5 người dùng, quan tâm nhất đến việc tách biệt quyền truy cập và dự kiến được duyệt ngân sách vào tháng sau. Hãy soạn một tin nhắn phản hồi và hai câu hỏi cho cuộc gọi tiếp theo.",
+						Output: "Bản nháp gửi khách hàng\nChúng tôi đề xuất trước tiên sắp xếp một buổi giới thiệu cách tách biệt quyền truy cập, sau đó thống nhất phạm vi thử nghiệm cho 5 người dùng.\nCâu hỏi cho cuộc gọi tiếp theo\nCần kiểm tra ranh giới quyền truy cập giữa những vai trò nào trong đợt thử nghiệm? Buổi xét duyệt ngân sách tháng sau diễn ra vào ngày nào?",
+					},
+					"try_fxiaoke": {
+						Title:  "Fxiaoke CRM",
+						Text:   "Liệt kê các cơ hội bán hàng chưa có hoạt động liên hệ nào trong hai tuần qua, kèm thời điểm liên hệ gần nhất.",
+						Output: "Từ hồ sơ hiện có, tổng hợp tình hình liên hệ khách hàng, liệt kê cơ hội bán hàng bị đình trệ và lên lộ trình gặp khách hàng.",
+					},
+					"try_amap": {
+						Title:  "Amap",
+						Text:   "Tính quãng đường lái xe từ ga Hồng Kiều Thượng Hải đến Trung tâm Hội nghị Quốc tế Thượng Hải và mô tả sơ lược tuyến đường.",
+						Output: "Từ hồ sơ hiện có, tổng hợp tình hình liên hệ khách hàng, liệt kê cơ hội bán hàng bị đình trệ và lên lộ trình gặp khách hàng.",
 					},
 				},
 			},
@@ -760,6 +889,52 @@ var templateCardCopy = map[string]*TemplateCard{
 					},
 				},
 			},
+			"vi": {
+				Name:              "Biên tập viên nội dung",
+				Role:              "Dùng nguồn công khai để so sánh đối thủ, soạn bài cho tài khoản WeChat chính thức, WeCom và email, đồng thời dựng video ngắn từ tư liệu tải lên.",
+				Tags:              []string{"Viết nội dung", "Phân phối đa kênh", "Web và dữ liệu thị trường", "AI tạo ảnh và video"},
+				Audience:          "Nhóm vận hành và tiếp thị sản phẩm",
+				Deliverables:      "Thông báo nhóm, đoạn mở đầu bài viết, ý chính khi giới thiệu sản phẩm, video đã dựng",
+				ModelRequirements: "Cần bật một mô hình đã xác minh. Bạn có thể dùng thử ngay với dữ liệu mẫu.",
+				Instruction:       "Viết theo phong cách {{preference}}, chỉ dùng thông tin đã được xác nhận trong tài liệu đầu vào. Điều chỉnh góc tiếp cận cho từng kênh, kiểm tra số từ, lời kêu gọi hành động và thuật ngữ. Khi tiếp nhận phản hồi, chỉ chỉnh sửa phiên bản được yêu cầu. Ưu tiên tệp đính kèm hiện có, dữ liệu được phép truy cập và tiêu chí mặc định. Khi đã đủ thông tin, hãy thực hiện ngay và ghi “Chưa rõ” cho các trường còn thiếu.",
+				Parameters: map[string]TemplateParamCopy{
+					"preference": {
+						Label:   "Giọng văn thương hiệu",
+						Default: "rõ ràng và chừng mực",
+					},
+				},
+				Packages: map[string]TemplatePackageCopy{
+					"core": {
+						Name:        "Gói cơ bản",
+						Description: "Tổng hợp thông tin đối thủ, soạn nội dung đa kênh, cắt ghép video, kết hợp hình ảnh và âm thanh rồi xuất tệp MP4.",
+					},
+					"exa": {
+						Name:        "Tìm kiếm web bằng Exa",
+						Description: "Tìm kiếm trên các trang web công khai và cung cấp liên kết nguồn. Khi truy cập ẩn danh, số lượt tìm kiếm bị giới hạn theo quy định của nhà cung cấp.",
+					},
+					"zhipu": {
+						Name:        "Tìm kiếm web bằng Zhipu",
+						Description: "Dùng khóa API GLM Coding Plan đã được cấp quyền truy cập MCP tìm kiếm trên web.",
+					},
+				},
+				Examples: map[string]TemplateExampleCopy{
+					"first_task": {
+						Title:  "Dùng thử lần đầu",
+						Text:   "Chúng tôi vừa ra mắt tính năng báo cáo kết quả và xem chi tiết quá trình thực hiện nhiệm vụ. Hãy viết một thông báo dưới 40 từ cho nhóm khách hàng, một đoạn mở đầu bài viết và ba ý ngắn gọn để giới thiệu tính năng.",
+						Output: "Thông báo nhóm\nKhi nhiệm vụ hoàn tất, hãy xem tóm tắt ngay trong cuộc trò chuyện ban đầu và nhấn “Xem nhiệm vụ” để kiểm tra từng bước.\nMở đầu bài viết\nBạn muốn biết nhân viên AI đã làm đến đâu kể từ lúc nhận nhiệm vụ? Giờ đây, bạn có thể theo dõi tiến độ ngay trong cuộc trò chuyện ban đầu.\nBa ý giới thiệu\nGiao nhiệm vụ. Xem tóm tắt trong cuộc trò chuyện. Mở nhiệm vụ để xem toàn bộ quá trình thực hiện.",
+					},
+					"try_exa": {
+						Title:  "Tìm kiếm web bằng Exa",
+						Text:   "Tìm hiểu tính năng của phiên bản doanh nghiệp trên các nền tảng cộng tác phổ biến tại Trung Quốc, kèm nguồn công khai có thể kiểm chứng.",
+						Output: "Dùng nguồn công khai để so sánh đối thủ và soạn nội dung cho tài khoản WeChat chính thức, WeCom và email.",
+					},
+					"try_zhipu": {
+						Title:  "Tìm kiếm web bằng Zhipu",
+						Text:   "Tìm các thông báo gần đây về môi trường làm việc số trong doanh nghiệp và soạn ba bản tin ngắn có trích dẫn nguồn.",
+						Output: "Dùng nguồn công khai để so sánh đối thủ và soạn nội dung cho tài khoản WeChat chính thức, WeCom và email.",
+					},
+				},
+			},
 		},
 	},
 	"feedback-analyst": {
@@ -909,6 +1084,43 @@ var templateCardCopy = map[string]*TemplateCard{
 						Title:  "مستندات Feishu",
 						Text:   "لخّص أحدث ملاحظات المستخدمين من مستندات المشروع المصرح بها مع توثيق المصدر لكل موضوع.",
 						Output: "تجميع المشكلات المتكررة من سجلات الدعم والمواد الحالية وكتابة أسئلة شائعة (FAQ) للحالات التي تم حلها.",
+					},
+				},
+			},
+			"vi": {
+				Name:              "Chuyên viên phân tích phản hồi người dùng",
+				Role:              "Tổng hợp các vấn đề thường gặp từ nhật ký hỗ trợ và tài liệu hiện có, biên soạn mục câu hỏi thường gặp cho những trường hợp đã giải quyết.",
+				Tags:              []string{"Nghiên cứu thông tin", "Kho kiến thức", "Dùng ngay", "Nhắn tin và tài liệu"},
+				Audience:          "Quản lý sản phẩm, nhóm nghiên cứu người dùng",
+				Deliverables:      "Bảng dẫn chứng từ phản hồi, các nhóm vấn đề, hướng dẫn phỏng vấn",
+				ModelRequirements: "Cần bật một mô hình đã xác minh. Bạn có thể dùng thử ngay với dữ liệu mẫu.",
+				Instruction:       "Khi phân nhóm phản hồi, hãy {{preference}}. Giữ nguyên trích dẫn, nguồn và cỡ mẫu. Liệt kê riêng các phản hồi trùng lặp của cùng một người dùng để tránh đếm nhiều lần. Phân biệt quan sát thực tế với giả thuyết và đề xuất các câu hỏi có thể kiểm chứng trong đợt nghiên cứu tiếp theo. Ưu tiên tệp đính kèm hiện có, dữ liệu được phép truy cập và tiêu chí mặc định. Khi đã đủ thông tin, hãy thực hiện ngay và ghi “Chưa rõ” cho các trường còn thiếu.",
+				Parameters: map[string]TemplateParamCopy{
+					"preference": {
+						Label:   "Tiêu chí phân tích",
+						Default: "ưu tiên các vấn đề khiến người dùng không thể hoàn thành nhiệm vụ",
+					},
+				},
+				Packages: map[string]TemplatePackageCopy{
+					"core": {
+						Name:        "Gói cơ bản",
+						Description: "Tổng hợp các vấn đề thường gặp từ nhật ký hỗ trợ và tài liệu hiện có, biên soạn mục câu hỏi thường gặp cho những trường hợp đã giải quyết.",
+					},
+					"feishu": {
+						Name:        "Tài liệu Feishu",
+						Description: "Dùng thông tin xác thực của ứng dụng hoặc quyền do người dùng cấp để tìm kiếm và đọc tài liệu Feishu được phép truy cập ở chế độ chỉ đọc.",
+					},
+				},
+				Examples: map[string]TemplateExampleCopy{
+					"first_task": {
+						Title:  "Dùng thử lần đầu",
+						Text:   "Ba người dùng lần lượt cho biết “Tôi không tìm thấy kết quả nhiệm vụ”, “Tôi không biết nhiệm vụ đã xong chưa” và “Tôi muốn xuất bảng tính”. Hãy phân nhóm các ý kiến và đề xuất một câu hỏi cho buổi phỏng vấn tiếp theo.",
+						Output: "Hai người dùng gặp khó khăn khi theo dõi nhiệm vụ. Một người không tìm thấy kết quả, người kia không rõ nhiệm vụ đã hoàn tất chưa. Một người muốn xuất bảng tính. Câu hỏi nên ưu tiên là “Sau khi giao nhiệm vụ, bạn thường xem ở đâu để biết nhiệm vụ đã hoàn tất chưa?”",
+					},
+					"try_feishu": {
+						Title:  "Tài liệu Feishu",
+						Text:   "Tổng hợp phản hồi gần đây của người dùng từ tài liệu dự án được phép truy cập, kèm trích dẫn nguồn cho từng chủ đề.",
+						Output: "Tổng hợp các vấn đề thường gặp từ nhật ký hỗ trợ và tài liệu hiện có, biên soạn mục câu hỏi thường gặp cho những trường hợp đã giải quyết.",
 					},
 				},
 			},
@@ -1064,6 +1276,43 @@ var templateCardCopy = map[string]*TemplateCard{
 					},
 				},
 			},
+			"vi": {
+				Name:              "Trợ lý phát hành phần mềm",
+				Role:              "Dựa vào nhật ký thay đổi và kết quả kiểm thử để rà soát PR, lập danh sách rủi ro cần kiểm tra và báo cáo phát hành hằng tuần.",
+				Tags:              []string{"Lập trình và phát triển", "Theo dõi quy trình", "Kiểm tra định kỳ", "Git và mã nguồn"},
+				Audience:          "Trưởng nhóm kỹ thuật, nhóm đảm bảo chất lượng, quản lý bàn giao",
+				Deliverables:      "Tóm tắt thay đổi, ma trận phạm vi kiểm thử, danh sách kiểm tra khi bàn giao",
+				ModelRequirements: "Cần bật một mô hình đã xác minh. Bạn có thể dùng thử ngay với dữ liệu mẫu.",
+				Instruction:       "Tổng hợp thay đổi mà người dùng thấy được, các tình huống đã kiểm thử, rủi ro và người phụ trách. Khi bàn giao, hãy {{preference}}. Mọi kết luận đạt yêu cầu đều phải dẫn chiếu đến bản ghi kiểm thử cụ thể. Phân biệt trường hợp thiếu bằng chứng với trường hợp kiểm thử thất bại. Nếu hồ sơ chưa đầy đủ, hãy liệt kê các bước xác minh tối thiểu cần làm thêm. Ưu tiên tệp đính kèm hiện có, dữ liệu được phép truy cập và tiêu chí mặc định. Khi đã đủ thông tin, hãy thực hiện ngay và ghi “Chưa rõ” cho các trường còn thiếu.",
+				Parameters: map[string]TemplateParamCopy{
+					"preference": {
+						Label:   "Định dạng bàn giao",
+						Default: "đưa các mục chưa xác minh lên đầu",
+					},
+				},
+				Packages: map[string]TemplatePackageCopy{
+					"core": {
+						Name:        "Gói cơ bản",
+						Description: "Dựa vào nhật ký thay đổi và kết quả kiểm thử để rà soát PR, lập danh sách rủi ro cần kiểm tra và báo cáo phát hành hằng tuần.",
+					},
+					"github": {
+						Name:        "GitHub",
+						Description: "Kết nối bằng mã truy cập cá nhân (PAT) hoặc GitHub OAuth để đọc pull request (PR), issue và commit trong các kho mã được cấp quyền. Khi có quyền ghi, bạn có thể tạo issue, bình luận, tạo nhánh, mở PR và đẩy mã lên nhánh làm việc.",
+					},
+				},
+				Examples: map[string]TemplateExampleCopy{
+					"first_task": {
+						Title:  "Dùng thử lần đầu",
+						Text:   "Bản phát hành này thay đổi thời gian chờ đăng nhập và chức năng xuất báo cáo. Kiểm thử hồi quy đăng nhập đã đạt. Chức năng xuất báo cáo mới chỉ được thử trên bảng trống, chưa thử với tập dữ liệu lớn. Hãy chuẩn bị tài liệu bàn giao bản phát hành.",
+						Output: "Việc cần xác minh trước tiên là xuất bảng lớn. Hãy thử với một tập dữ liệu lớn điển hình và đối chiếu số dòng. Kiểm thử hồi quy thời gian chờ đăng nhập đã đạt. Đã có bản ghi kiểm thử xuất bảng trống, đang chờ xác nhận kết quả.",
+					},
+					"try_github": {
+						Title:  "GitHub",
+						Text:   "Tra cứu các PR đã hợp nhất trong tuần này ở kho mã chỉ định, tóm tắt các thay đổi mà người dùng thấy được và đính kèm liên kết.",
+						Output: "Dựa vào nhật ký thay đổi và kết quả kiểm thử để rà soát PR, lập danh sách rủi ro cần kiểm tra và báo cáo phát hành hằng tuần.",
+					},
+				},
+			},
 		},
 	},
 	"market-reporter": {
@@ -1205,6 +1454,41 @@ var templateCardCopy = map[string]*TemplateCard{
 						Title:  "سوق أسهم الفئة A من iFinD (Hithink)",
 						Text:   "استخدم Hithink لتلخيص حركة سعر سهم Kweichow Moutai خلال آخر خمسة أيام تداول مع تحديد تواريخ التداول بدقة.",
 						Output: "إعداد موجزات أحدث يوم تداول لمؤشرات الأسهم وقوائم المتابعة باستخدام أسعار سوقية موثّقة.",
+					},
+				},
+			},
+			"vi": {
+				Name:              "Chuyên viên bản tin thị trường",
+				Role:              "Dùng dữ liệu giá đã xác minh để lập bản tin về các chỉ số chứng khoán và danh sách cổ phiếu theo dõi trong phiên giao dịch gần nhất.",
+				Tags:              []string{"Nghiên cứu thông tin", "Kiểm tra định kỳ", "Dùng ngay", "Web và dữ liệu thị trường"},
+				Audience:          "Nhóm nghiên cứu thị trường, ban điều hành",
+				Deliverables:      "Bản tin chỉ số và cổ phiếu kèm ngày giao dịch, thời điểm ghi nhận và nguồn dữ liệu",
+				ModelRequirements: "Cần có mô hình trò chuyện và mô hình chạy tác vụ nền sẵn sàng hoạt động.",
+				Instruction:       "Chủ động giao việc kiểm tra dữ liệu thị trường cho tác vụ nền và gửi kết quả đã xác minh về cuộc trò chuyện ban đầu. Chỉ trích dẫn dữ liệu do công cụ trả về trong lần chạy này. Ưu tiên tệp đính kèm hiện có, dữ liệu được phép truy cập và tiêu chí mặc định. Khi đã đủ thông tin, hãy thực hiện ngay và ghi “Chưa rõ” cho các trường còn thiếu.",
+				Packages: map[string]TemplatePackageCopy{
+					"core": {
+						Name:        "Gói cơ bản",
+						Description: "Dùng dữ liệu giá đã xác minh để lập bản tin về các chỉ số chứng khoán và danh sách cổ phiếu theo dõi trong phiên giao dịch gần nhất.",
+					},
+					"stock": {
+						Name:        "Tra nhanh giá cổ phiếu hạng A",
+						Description: "Nguồn dữ liệu cộng đồng công khai cung cấp ba chỉ số chứng khoán chính của Trung Quốc đại lục và giá từng cổ phiếu, kèm thời điểm ghi nhận từ nguồn. Không yêu cầu xác thực.",
+					},
+					"hithink": {
+						Name:        "Thị trường cổ phiếu hạng A trên iFinD (Hithink)",
+						Description: "Dùng khóa API Hithink do không gian làm việc cung cấp để tra cứu giá giao ngay, lịch sử giá và các chỉ số tài chính của cổ phiếu hạng A.",
+					},
+				},
+				Examples: map[string]TemplateExampleCopy{
+					"try_stock": {
+						Title:  "Tra nhanh giá cổ phiếu hạng A",
+						Text:   "Kiểm tra điểm số, tỷ lệ thay đổi trong ngày và thời điểm ghi nhận của ba chỉ số chứng khoán chính tại Trung Quốc đại lục trong phiên gần nhất, rồi gửi bản tin vào đây.",
+						Output: "Dùng dữ liệu giá đã xác minh để lập bản tin về các chỉ số chứng khoán và danh sách cổ phiếu theo dõi trong phiên giao dịch gần nhất.",
+					},
+					"try_hithink": {
+						Title:  "Thị trường cổ phiếu hạng A trên iFinD (Hithink)",
+						Text:   "Dùng Hithink để tóm tắt biến động giá cổ phiếu Kweichow Moutai trong năm phiên gần nhất, kèm ngày giao dịch cụ thể.",
+						Output: "Dùng dữ liệu giá đã xác minh để lập bản tin về các chỉ số chứng khoán và danh sách cổ phiếu theo dõi trong phiên giao dịch gần nhất.",
 					},
 				},
 			},

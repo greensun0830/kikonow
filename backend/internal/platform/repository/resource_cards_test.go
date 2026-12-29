@@ -84,7 +84,11 @@ func TestBuiltinResourceCardsHTTP(t *testing.T) {
 			t.Fatalf("%s: %d", kind, total)
 		}
 		for _, item := range items {
-			if item.Card == nil || item.Card.SummaryZH == "" || item.Card.SummaryZHTW == "" || item.Card.SummaryEN == "" || item.Card.SummaryJA == "" || item.Card.SummaryAR == "" || item.Card.SummaryZH == item.Card.SummaryEN || item.Card.Highlights == "" || item.Card.HighlightsZHTW == "" || item.Card.HighlightsEN == "" || item.Card.HighlightsJA == "" || item.Card.HighlightsAR == "" {
+			if item.Card == nil || item.Card.SummaryZH == item.Card.SummaryEN ||
+				item.Card.SummaryZH == "" || item.Card.SummaryZHTW == "" || item.Card.SummaryEN == "" ||
+				item.Card.SummaryJA == "" || item.Card.SummaryAR == "" || item.Card.SummaryVI == "" ||
+				item.Card.Highlights == "" || item.Card.HighlightsZHTW == "" || item.Card.HighlightsEN == "" ||
+				item.Card.HighlightsJA == "" || item.Card.HighlightsAR == "" || item.Card.HighlightsVI == "" {
 				t.Fatalf("incomplete card for %s", item.ID)
 			}
 		}

@@ -37,7 +37,7 @@ interface CatalogCopy {
   packages?: { key: string; name: string; description: string; onboarding?: string }[];
   examples?: { key: string; title: string; text?: string; output?: string }[];
 }
-interface CatalogTemplate { key: string; rank: number; category: string; industry: string; avatar: string; zh: CatalogCopy; 'zh-tw'?: CatalogCopy; en: CatalogCopy; ja?: CatalogCopy; ar?: CatalogCopy }
+interface CatalogTemplate { key: string; rank: number; category: string; industry: string; avatar: string; zh: CatalogCopy; 'zh-tw'?: CatalogCopy; en: CatalogCopy; ja?: CatalogCopy; ar?: CatalogCopy; vi?: CatalogCopy }
 interface Catalog { templates: CatalogTemplate[]; skills: Record<string, unknown>; plugins: Record<string, unknown> }
 
 const officialCatalog = catalog as unknown as Catalog;
@@ -49,7 +49,14 @@ export function officialCatalogTemplates(locale: LocaleCode): HomeTemplate[] {
   return [...officialCatalog.templates]
     .sort((a, b) => b.rank - a.rank)
     .map(item => {
-      const copy = locale === 'zh-CN' ? item.zh : locale === 'zh-TW' ? (item['zh-tw'] ?? item.zh) : locale === 'ja-JP' ? (item.ja ?? item.en) : locale === 'ar-SA' ? (item.ar ?? item.en) : item.en;
+      const localized: Partial<Record<LocaleCode, CatalogCopy | undefined>> = {
+        'zh-CN': item.zh,
+        'zh-TW': item['zh-tw'] ?? item.zh,
+        'ja-JP': item.ja,
+        'ar-SA': item.ar,
+        'vi-VN': item.vi,
+      };
+      const copy = localized[locale] ?? item.en;
       return {
         id: item.key,
         key: item.key,
@@ -98,11 +105,11 @@ export function fromAgentTemplate(template: AgentTemplate, locale: LocaleCode): 
 /** Template opened from the homepage in the full template page. */
 export interface HomeTemplateLaunch { templateId: string; official: boolean; action: 'detail' | 'create' }
 
-/** Han and Kana bigrams plus Latin and Arabic words, so Chinese, Japanese, English, and Arabic queries all match template copy. */
+/** Han and Kana bigrams plus Latin and Arabic words, including accented Vietnamese text. */
 export function matchTokens(text: string): string[] {
-  const lower = text.toLowerCase();
+  const lower = text.normalize('NFC').toLowerCase();
   const tokens = new Set<string>();
-  for (const word of lower.match(/[a-z0-9][a-z0-9+#.-]*/g) ?? []) if (word.length >= 2) tokens.add(word);
+  for (const word of lower.match(/[\p{Script=Latin}0-9][\p{Script=Latin}\p{M}0-9+#.-]*/gu) ?? []) if (word.length >= 2) tokens.add(word);
   for (const word of lower.match(/[\u0600-\u06ff]+/g) ?? []) if (word.length >= 2) tokens.add(word);
   for (const run of lower.match(/[\u4e00-\u9fff\u3040-\u30ff]+/g) ?? []) {
     if (run.length === 1) tokens.add(run);
@@ -122,7 +129,7 @@ export function matchTemplates(query: string, templates: readonly HomeTemplate[]
     ];
     let total = 0;
     for (const [text, weight] of fields) {
-      const hay = text.toLowerCase();
+      const hay = text.normalize('NFC').toLowerCase();
       for (const token of tokens) if (hay.includes(token)) total += weight;
     }
     return total;

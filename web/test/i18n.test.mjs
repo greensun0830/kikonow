@@ -45,7 +45,7 @@ const built = await esbuild.build({
       export { default as AuthView } from './src/direction2/views/AuthView.vue';
       export { default as InvitationView } from './src/direction2/views/InvitationView.vue';
       export { createApp, h, nextTick } from 'vue';
-      export { NMessageProvider, NDialogProvider, zhCN, zhTW, enUS, jaJP, arDZ } from 'naive-ui';
+      export { NMessageProvider, NDialogProvider, zhCN, zhTW, enUS, jaJP, arDZ, viVN, dateViVN } from 'naive-ui';
     `,
     resolveDir: webRoot,
     loader: 'ts',
@@ -106,6 +106,7 @@ const {
   compareLocaleText,
   listSeparator,
   landingUrl,
+  angelUrl,
   docsUrl,
   blogUrl,
   templatesUrl,
@@ -131,6 +132,8 @@ const {
   enUS,
   jaJP,
   arDZ,
+  viVN,
+  dateViVN,
 } = mod;
 
 function resetLocaleState(url = 'http://127.0.0.1:5173/') {
@@ -146,12 +149,14 @@ test('i18n dictionaries maintain 100% key, placeholder, and non-CJK parity acros
   const ko = getMessagesForLocale('ko-KR');
   const ja = getMessagesForLocale('ja-JP');
   const ar = getMessagesForLocale('ar-SA');
+  const vi = getMessagesForLocale('vi-VN');
   const zhKeys = Object.keys(zh).sort();
   const zhTwKeys = Object.keys(zhTw).sort();
   const enKeys = Object.keys(en).sort();
   const koKeys = Object.keys(ko).sort();
   const jaKeys = Object.keys(ja).sort();
   const arKeys = Object.keys(ar).sort();
+  const viKeys = Object.keys(vi).sort();
 
   assert.ok(zhKeys.length >= 4000, `expected >= 4000 total i18n keys, got ${zhKeys.length}`);
   assert.deepEqual(zhTwKeys, zhKeys, 'zh-TW and zh-CN key sets must match identically');
@@ -159,6 +164,7 @@ test('i18n dictionaries maintain 100% key, placeholder, and non-CJK parity acros
   assert.deepEqual(koKeys, zhKeys, 'ko-KR and zh-CN key sets must match identically');
   assert.deepEqual(jaKeys, zhKeys, 'ja-JP and zh-CN key sets must match identically');
   assert.deepEqual(arKeys, zhKeys, 'ar-SA and zh-CN key sets must match identically');
+  assert.deepEqual(viKeys, zhKeys, 'vi-VN and zh-CN key sets must match identically');
 
   const placeholderRe = /\{([a-zA-Z0-9_]+)\}/g;
   const hanRe = /[\u4e00-\u9fff]/;
@@ -168,6 +174,7 @@ test('i18n dictionaries maintain 100% key, placeholder, and non-CJK parity acros
   let jaKanaCount = 0;
   let zhTwHanCount = 0;
   let arArabicCount = 0;
+  let viAccentedCount = 0;
 
   for (const key of zhKeys) {
     assert.equal(typeof zh[key], 'string', `zh-CN[${key}] must be string`);
@@ -176,15 +183,18 @@ test('i18n dictionaries maintain 100% key, placeholder, and non-CJK parity acros
     assert.equal(typeof ko[key], 'string', `ko-KR[${key}] must be string`);
     assert.equal(typeof ja[key], 'string', `ja-JP[${key}] must be string`);
     assert.equal(typeof ar[key], 'string', `ar-SA[${key}] must be string`);
+    assert.equal(typeof vi[key], 'string', `vi-VN[${key}] must be string`);
     assert.ok(zh[key].length > 0, `zh-CN[${key}] must be non-empty`);
     assert.ok(zhTw[key].length > 0, `zh-TW[${key}] must be non-empty`);
     assert.ok(en[key].length > 0, `en-US[${key}] must be non-empty`);
     assert.ok(ko[key].length > 0, `ko-KR[${key}] must be non-empty`);
     assert.ok(ja[key].length > 0, `ja-JP[${key}] must be non-empty`);
     assert.ok(ar[key].length > 0, `ar-SA[${key}] must be non-empty`);
+    assert.ok(vi[key].length > 0, `vi-VN[${key}] must be non-empty`);
     if (kanaRe.test(ja[key])) jaKanaCount += 1;
     if (hanRe.test(zhTw[key])) zhTwHanCount += 1;
     if (arabicRe.test(ar[key])) arArabicCount += 1;
+    if (/[ăđơưạ-ỹ]/iu.test(vi[key])) viAccentedCount += 1;
 
     const zhParams = [...zh[key].matchAll(placeholderRe)].map((m) => m[1]).sort();
     const zhTwParams = [...zhTw[key].matchAll(placeholderRe)].map((m) => m[1]).sort();
@@ -192,20 +202,24 @@ test('i18n dictionaries maintain 100% key, placeholder, and non-CJK parity acros
     const koParams = [...ko[key].matchAll(placeholderRe)].map((m) => m[1]).sort();
     const jaParams = [...ja[key].matchAll(placeholderRe)].map((m) => m[1]).sort();
     const arParams = [...ar[key].matchAll(placeholderRe)].map((m) => m[1]).sort();
+    const viParams = [...vi[key].matchAll(placeholderRe)].map((m) => m[1]).sort();
     assert.deepEqual(zhTwParams, zhParams, `placeholder mismatch on key "${key}": zh=${zhParams} zh-TW=${zhTwParams}`);
     assert.deepEqual(enParams, zhParams, `placeholder mismatch on key "${key}": zh=${zhParams} en=${enParams}`);
     assert.deepEqual(koParams, zhParams, `placeholder mismatch on key "${key}": zh=${zhParams} ko=${koParams}`);
     assert.deepEqual(jaParams, zhParams, `placeholder mismatch on key "${key}": zh=${zhParams} ja=${jaParams}`);
     assert.deepEqual(arParams, zhParams, `placeholder mismatch on key "${key}": zh=${zhParams} ar=${arParams}`);
+    assert.deepEqual(viParams, zhParams, `placeholder mismatch on key "${key}": zh=${zhParams} vi=${viParams}`);
 
     if (!allowedEnHanKeys.has(key)) {
       assert.equal(hanRe.test(en[key]), false, `unexpected Han character in en-US[${key}]: ${en[key]}`);
       assert.equal(hanRe.test(ko[key]), false, `unexpected Han character in ko-KR[${key}]: ${ko[key]}`);
       assert.equal(hanRe.test(ar[key]), false, `unexpected Han character in ar-SA[${key}]: ${ar[key]}`);
+      assert.equal(hanRe.test(vi[key]), false, `unexpected Han character in vi-VN[${key}]: ${vi[key]}`);
     }
   }
   assert.ok(zhTwHanCount >= 3500, `expected >= 3500 Traditional Chinese dictionary entries with Han characters, got ${zhTwHanCount}`);
   assert.ok(jaKanaCount >= 3000, `expected >= 3000 Japanese dictionary entries with kana, got ${jaKanaCount}`);
+  assert.ok(viAccentedCount >= 3000, `expected >= 3000 dictionary entries with Vietnamese letters, got ${viAccentedCount}`);
   assert.ok(arArabicCount >= 3000, `expected >= 3000 Arabic dictionary entries with Arabic script, got ${arArabicCount}`);
 });
 
@@ -221,6 +235,7 @@ test('production web/src files contain no unintended hardcoded Chinese UI text',
     ['direction2/i18n/locales/en-US/common.ts', ["'lang.zh': '简体中文'"]],
     ['direction2/i18n/locales/ko-KR/common.ts', ["'lang.zh': '简体中文'"]],
     ['direction2/i18n/locales/ar-SA/common.ts', ["'lang.zh': '简体中文'"]],
+    ['direction2/i18n/locales/vi-VN/common.ts', ["'lang.zh': '简体中文'"]],
     ['direction2/product-brand.ts', ["export const productDescriptor = '企业级AI员工云平台'"]],
     // Canonical MIIT ICP filing number and registered legal entity defaults (restored verbatim in admin settings).
     ['direction2/api/site.ts', [
@@ -328,7 +343,7 @@ test('frontend buttons, links, CTA labels, and i18n action copy forbid decorativ
   const trailingArrowRe = /(?:\u2192|&rarr;|&#8594;|&#x2192;)\s*$/i;
   const violations = [];
 
-  for (const locale of ['zh-CN', 'zh-TW', 'en-US', 'ko-KR', 'ja-JP', 'ar-SA']) {
+  for (const locale of ['zh-CN', 'zh-TW', 'en-US', 'ko-KR', 'ja-JP', 'ar-SA', 'vi-VN']) {
     const dict = getMessagesForLocale(locale);
     for (const [key, value] of Object.entries(dict)) {
       if (trailingArrowRe.test(value)) {
@@ -458,6 +473,8 @@ test('i18n core resolves URL ?lang=, hash #/?lang=, localStorage, interpolation,
   assert.equal(normalizeLocale('ar'), 'ar-SA');
   assert.equal(normalizeLocale('ar-SA'), 'ar-SA');
   assert.equal(normalizeLocale('ar_EG'), 'ar-SA');
+  assert.equal(normalizeLocale('vi'), 'vi-VN');
+  assert.equal(normalizeLocale('VI_vn'), 'vi-VN');
   assert.equal(normalizeLocale(''), null);
 
   // Single-pass interpolation guards against double-interpolation and preserves missing placeholders.
@@ -474,7 +491,7 @@ test('i18n core resolves URL ?lang=, hash #/?lang=, localStorage, interpolation,
   assert.equal(formatNumber(12345), '12,345');
   assert.equal(compareLocaleText('alpha', 'beta') < 0, true);
 
-  // toggleLocale cycles en-US -> ko-KR -> ja-JP -> ar-SA -> zh-CN -> zh-TW -> en-US.
+  // toggleLocale cycles en-US -> ko-KR -> ja-JP -> ar-SA -> vi-VN -> zh-CN -> zh-TW -> en-US.
   assert.equal(toggleLocale(), 'ko-KR');
   assert.equal(currentLocale.value, 'ko-KR');
   assert.equal(docsUrl('quickstart/'), '/ko/docs/quickstart/');
@@ -510,6 +527,23 @@ test('i18n core resolves URL ?lang=, hash #/?lang=, localStorage, interpolation,
   assert.equal(blogUrl(), '/ar/blog/');
   assert.equal(templatesUrl('business-analyst/'), '/ar/templates/business-analyst/');
   assert.equal(withLangQuery('/login'), '/login?lang=ar');
+  assert.equal(toggleLocale(), 'vi-VN');
+  assert.equal(document.documentElement.lang, 'vi');
+  assert.equal(document.documentElement.dir, 'ltr');
+  assert.deepEqual(naiveRtl.value, []);
+  assert.equal(naiveLocale.value, viVN);
+  assert.equal(naiveDateLocale.value, dateViVN);
+  assert.equal(summaryLanguage.value, 'vi');
+  assert.equal(listSeparator(), ', ');
+  assert.equal(formatNumber(12345.67), '12.345,67');
+  const date = new Date('2026-12-08T12:00:00Z');
+  assert.equal(formatDate(date), date.toLocaleDateString('vi-VN'));
+  assert.equal(landingUrl(), '/vi/');
+  assert.equal(angelUrl(), '/vi/angel/');
+  assert.equal(docsUrl('/quickstart/'), '/vi/docs/quickstart/');
+  assert.equal(blogUrl(), '/vi/blog/');
+  assert.equal(templatesUrl('business-analyst/'), '/vi/templates/business-analyst/');
+  assert.equal(withLangQuery('/login?x=1#join'), '/login?x=1&lang=vi#join');
   assert.equal(toggleLocale(), 'zh-CN');
   assert.equal(currentLocale.value, 'zh-CN');
   assert.equal(isRtl.value, false);
@@ -530,7 +564,31 @@ test('i18n core resolves URL ?lang=, hash #/?lang=, localStorage, interpolation,
   assert.equal(currentLocale.value, 'en-US');
 });
 
-test('template-display and resource-display overlay official English metadata without mutating raw content', () => {
+test('Vietnamese persists across public and workbench entries and uses short language URLs', () => {
+  resetLocaleState('http://127.0.0.1:5173/?lang=vi');
+  assert.equal(initLocale(), 'vi-VN');
+  assert.equal(win.localStorage.getItem(LOCALE_STORAGE_KEY), 'vi-VN');
+  setLocale('en-US', { syncUrl: true });
+  setLocale('vi-VN', { syncUrl: true });
+  assert.equal(win.location.search, '?lang=vi');
+  win.happyDOM.setURL('http://127.0.0.1:5173/');
+  assert.equal(initLocale(), 'vi-VN');
+  resetLocaleState('http://127.0.0.1:5173/#/?lang=vi-VN&view=templates');
+  assert.equal(initLocale(), 'vi-VN');
+  setLocale('en-US', { syncUrl: true });
+  assert.equal(win.location.hash, '#/?lang=en&view=templates');
+  setLocale('vi-VN', { syncUrl: true });
+  assert.equal(win.location.hash, '#/?lang=vi&view=templates');
+  resetLocaleState();
+  Object.defineProperty(document, 'referrer', { configurable: true, value: 'http://127.0.0.1:5173/vi/docs/' });
+  try {
+    assert.equal(initLocale(), 'vi-VN');
+  } finally {
+    delete document.referrer;
+  }
+});
+
+test('template-display and resource-display overlay official metadata without mutating raw content', () => {
   resetLocaleState();
   const tpl = {
     builtin_key: 'business-analyst',
@@ -601,6 +659,15 @@ test('template-display and resource-display overlay official English metadata wi
           packages: { core: { name: 'コアデリバリー', description: 'コア機能' } },
           examples: { first_task: { title: '初回トライアル', text: 'サンプル入力', output: 'サンプル出力' } },
         },
+        vi: {
+          name: 'Chuyên viên phân tích dữ liệu',
+          role: 'Tổng hợp dữ liệu Excel.',
+          tags: ['Phân tích dữ liệu', 'Excel'],
+          instruction_template: 'Tính theo {{preference}}',
+          parameters: { preference: { label: 'Tiêu chí', default: 'Doanh thu' } },
+          packages: { core: { name: 'Gói cơ bản', description: 'Kỹ năng chính' } },
+          examples: { first_task: { title: 'Dùng thử', text: 'Đầu vào', output: 'Đầu ra' } },
+        },
         ar: {
           name: 'محلل بيانات الأعمال',
           role: 'توحيد جداول Excel ومطابقة السجلات.',
@@ -645,6 +712,8 @@ test('template-display and resource-display overlay official English metadata wi
       summary_zh_tw: '繁體中文簡介',
       summary_en: 'English summary',
       summary_ja: '日本語の概要',
+      summary_vi: 'Tóm tắt',
+      highlights_vi: 'Tìm kiếm trên web',
       summary_ar: 'ملخص عربي',
       highlights: '中文亮点',
       highlights_zh_tw: '繁體中文亮點',
@@ -661,6 +730,9 @@ test('template-display and resource-display overlay official English metadata wi
   assert.equal(resourceHighlights(pluginItem, 'ja'), 'Web検索・本文抽出');
   assert.equal(resourceSummary(pluginItem, 'ar'), 'ملخص عربي');
   assert.equal(resourceHighlights(pluginItem, 'ar'), 'بحث الويب واستخراج الصفحات');
+  assert.equal(resourceSummary(pluginItem, 'vi'), 'Tóm tắt');
+  assert.equal(resourceHighlights(pluginItem, 'vi'), 'Tìm kiếm trên web');
+  assert.equal(resourceSummary({ card: { summary_en: 'English' } }, 'vi'), 'English');
   assert.equal(resourceHighlights(pluginItem, 'zh'), '中文亮点');
   assert.equal(pluginConnectionLabel(pluginItem), 'Shared · Connected');
 
@@ -685,6 +757,17 @@ test('template-display and resource-display overlay official English metadata wi
   assert.equal(localizedTemplateTag('开箱即用', [], 'ja-JP'), 'すぐ使える');
   assert.equal(renderInstruction(jaContent, { preference: ['A', 'B'] }), 'A、Bで計算');
   assert.equal(categories.dev, 'エンジニアリング');
+
+  setLocale('vi-VN', { persist: false });
+  const viContent = localizedTemplateContent(tpl, 'vi-VN');
+  assert.equal(viContent.name, 'Chuyên viên phân tích dữ liệu');
+  assert.equal(viContent.packages[0].name, 'Gói cơ bản');
+  assert.equal(viContent.parameters[0].label, 'Tiêu chí');
+  assert.equal(viContent.examples[0].title, 'Dùng thử');
+  assert.equal(localizedTemplateTag('数据分析', [tpl], 'vi-VN'), 'Phân tích dữ liệu');
+  assert.equal(localizedTemplateTag('开箱即用', [], 'vi-VN'), 'Dùng ngay');
+  assert.equal(renderInstruction(viContent, { preference: ['A', 'B'] }), 'Tính theo A, B');
+  assert.equal(tpl.content.name, '经营数据分析师');
 
   setLocale('ar-SA', { persist: false });
   const arContent = localizedTemplateContent(tpl, 'ar-SA');
@@ -788,6 +871,15 @@ test('LanguageSwitcher, AuthView, and InvitationView update reactively between z
   assert.equal(document.documentElement.dir, 'rtl');
   assert.equal(win.localStorage.getItem(LOCALE_STORAGE_KEY), 'ar-SA');
   assert.ok(host.querySelector('a[href="/ar/docs/"]'), 'AuthView docs link must switch to /ar/docs/');
+
+  koSelect.value = 'vi-VN';
+  koSelect.dispatchEvent(new Event('change'));
+  await nextTick();
+  assert.equal(currentLocale.value, 'vi-VN');
+  assert.equal(document.documentElement.dir, 'ltr');
+  assert.equal(win.localStorage.getItem(LOCALE_STORAGE_KEY), 'vi-VN');
+  assert.ok(host.textContent.includes('Đăng ký'));
+  assert.ok(host.querySelector('a[href="/vi/docs/"]'));
 
   app.unmount();
   host.remove();

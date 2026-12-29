@@ -55,6 +55,7 @@ const resources = {
   'toolbar.langEn': 'EN',
   'toolbar.langJa': '日語',
   'toolbar.langAr': '阿拉伯語',
+  'toolbar.langVi': '越南語',
   'toolbar.loading': '正在讀取…',
   'toolbar.countPlugins': '{count} 個外掛',
   'toolbar.countSkills': '{count} 項技能',

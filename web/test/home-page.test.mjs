@@ -285,6 +285,7 @@ test('signed-out visitors on / see the shared homepage, keep their choice throug
     assert.equal(angelUrl('en-US'), '/en/angel/');
     assert.equal(angelUrl('ko-KR'), '/ko/angel/');
     assert.equal(angelUrl('ja-JP'), '/ja/angel/');
+    assert.equal(angelUrl('vi-VN'), '/vi/angel/');
     assert.equal(angelUrl('ar-SA'), '/ar/angel/');
     const guestHeaderNav = [...m.host.querySelectorAll('.header-nav--guest .nav-item')];
     assert.deepEqual(
@@ -625,12 +626,13 @@ test('homepage copy switches to English without reloading', async () => {
     modal.querySelector('[data-testid="home-auth-modal-close"]').click();
     await wait();
 
-    // Verify localized header/footer URLs across zh-TW, ko-KR, ja-JP, and ar-SA (RTL).
+    // Verify localized header/footer URLs across zh-TW, ko-KR, ja-JP, ar-SA (RTL), and vi-VN.
     for (const [code, langQuery, prefix, expectedDir] of [
       ['zh-TW', 'zh-tw', '/zh-tw', 'ltr'],
       ['ko-KR', 'ko', '/ko', 'ltr'],
       ['ja-JP', 'ja', '/ja', 'ltr'],
       ['ar-SA', 'ar', '/ar', 'rtl'],
+      ['vi-VN', 'vi', '/vi', 'ltr'],
     ]) {
       setLocale(code, { persist: false });
       await wait();
@@ -1217,7 +1219,7 @@ test('guest plaza paginates 25+ live official templates and restores cloud-only 
   }
 });
 
-test('officialCatalogTemplates and matchTemplates support Traditional Chinese (zh-TW), Japanese (ja-JP), and Arabic (ar-SA) catalogs & queries', () => {
+test('officialCatalogTemplates and matchTemplates support Traditional Chinese (zh-TW), Japanese (ja-JP), Arabic (ar-SA), and Vietnamese (vi-VN) catalogs & queries', () => {
   const zhTwTemplates = home.officialCatalogTemplates('zh-TW');
   assert.equal(zhTwTemplates.length, 7);
   const zhTwAnalyst = zhTwTemplates.find(t => t.key === 'business-analyst');
@@ -1243,9 +1245,16 @@ test('officialCatalogTemplates and matchTemplates support Traditional Chinese (z
   const arHits = home.matchTemplates('استخلاص القرارات من محاضر الاجتماعات', arTemplates);
   assert.ok(arHits.some(t => t.key === 'meeting-coordinator'), 'Arabic query should match meeting-coordinator');
 
+  const viTemplates = home.officialCatalogTemplates('vi-VN');
+  assert.equal(viTemplates.find(t => t.key === 'business-analyst').name, 'Chuyên viên phân tích dữ liệu kinh doanh');
+  const viQuery = 'Điều phối cuộc họp'.normalize('NFD');
+  assert.deepEqual(home.matchTokens(viQuery), ['điều', 'phối', 'cuộc', 'họp']);
+  assert.equal(home.matchTemplates(viQuery, viTemplates)[0].key, 'meeting-coordinator');
+
   const parsed = home.parseHomeMedia(manifest);
   assert.ok(parsed.gallery.length > 0);
-  assert.ok(parsed.rows.flat().every(tile => tile.label['zh-TW'] && tile.label['ar-SA']));
+  assert.ok(parsed.rows.flat().every(tile => tile.label['zh-TW'] && tile.label['ar-SA'] && tile.label['vi-VN']));
+  assert.ok(parsed.gallery.every(item => item.title['vi-VN'] && item.caption['vi-VN']));
   assert.ok(home.pickText(parsed.gallery[0].title, 'zh-TW').length > 0);
   assert.ok(/[\u3040-\u30ff]/.test(home.pickText(parsed.gallery[0].title, 'ja-JP')));
   assert.ok(/[\u0600-\u06ff]/.test(home.pickText(parsed.gallery[0].title, 'ar-SA')));

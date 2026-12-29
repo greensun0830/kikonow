@@ -1,8 +1,8 @@
-import { currentLocale, t } from '../i18n';
+import { currentLocale, t, type LocaleOption } from '../i18n';
 import type { Plugin } from './capabilities';
 import type { Item } from './resource-catalog';
 
-export type SummaryLanguage = 'zh' | 'zh-TW' | 'en' | 'ja' | 'ar';
+export type SummaryLanguage = LocaleOption['summaryLang'];
 
 export const categories: Record<string, string> = {
   get office() { return t('resources.category.office'); },
@@ -16,6 +16,7 @@ export const categories: Record<string, string> = {
 export function resourceSummary(item: Item, language: SummaryLanguage) {
   if (language === 'zh-TW') return item.card?.summary_zh_tw || item.card?.summary_zh || item.description;
   if (language === 'ja') return item.card?.summary_ja || item.card?.summary_en || item.description;
+  if (language === 'vi') return item.card?.summary_vi || item.card?.summary_en || item.description;
   if (language === 'ar') return item.card?.summary_ar || item.card?.summary_en || item.description;
   return (language === 'en' ? item.card?.summary_en : item.card?.summary_zh) || item.description;
 }
@@ -23,6 +24,7 @@ export function resourceSummary(item: Item, language: SummaryLanguage) {
 export function resourceHighlights(item: Item, language: SummaryLanguage) {
   if (language === 'zh-TW') return item.card?.highlights_zh_tw || item.card?.highlights || '';
   if (language === 'ja') return item.card?.highlights_ja || item.card?.highlights_en || item.card?.highlights || '';
+  if (language === 'vi') return item.card?.highlights_vi || item.card?.highlights_en || item.card?.highlights || '';
   if (language === 'ar') return item.card?.highlights_ar || item.card?.highlights_en || item.card?.highlights || '';
   return (language === 'en' ? item.card?.highlights_en : item.card?.highlights) || item.card?.highlights || '';
 }

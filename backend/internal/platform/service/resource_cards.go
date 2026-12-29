@@ -1,6 +1,9 @@
 package service
 
-import "strings"
+import (
+	"slices"
+	"strings"
+)
 
 // ResourceCard is release-owned display copy. It is independent of immutable skill and plugin versions.
 type ResourceCard struct {
@@ -10,11 +13,20 @@ type ResourceCard struct {
 	SummaryEN      string `json:"summary_en"`
 	SummaryJA      string `json:"summary_ja,omitempty"`
 	SummaryAR      string `json:"summary_ar"`
+	SummaryVI      string `json:"summary_vi,omitempty"`
 	Highlights     string `json:"highlights"`
 	HighlightsZHTW string `json:"highlights_zh_tw,omitempty"`
 	HighlightsEN   string `json:"highlights_en,omitempty"`
 	HighlightsJA   string `json:"highlights_ja,omitempty"`
 	HighlightsAR   string `json:"highlights_ar,omitempty"`
+	HighlightsVI   string `json:"highlights_vi,omitempty"`
+}
+
+func (c *ResourceCard) localizedFields() []string {
+	return []string{
+		c.SummaryZH, c.SummaryZHTW, c.SummaryEN, c.SummaryJA, c.SummaryAR, c.SummaryVI,
+		c.Highlights, c.HighlightsZHTW, c.HighlightsEN, c.HighlightsJA, c.HighlightsAR, c.HighlightsVI,
+	}
 }
 
 var cardCopy = map[string]map[string]*ResourceCard{
@@ -26,11 +38,13 @@ var cardCopy = map[string]map[string]*ResourceCard{
 			SummaryEN:      "Use the connected Tavily tools to find recent news, check original pages, and cite sources.",
 			SummaryJA:      "接続済みの Tavily ツールで最新情報を検索し、原文を確認して出典付きで回答します。",
 			SummaryAR:      "استخدام أدوات Tavily المتصلة للبحث عن أحدث الأخبار والتحقق من الصفحات الأصلية وتوثيق المصادر في الإجابات.",
+			SummaryVI:      "Dùng các công cụ Tavily đã kết nối để tìm tin mới, kiểm tra bài viết gốc và trích dẫn nguồn trong câu trả lời.",
 			Highlights:     "时效检索、原文核实、来源引用",
 			HighlightsZHTW: "時效檢索、原文核實、來源引用",
 			HighlightsEN:   "Live web search, source verification, citations",
 			HighlightsJA:   "最新検索・原文確認・出典引用",
 			HighlightsAR:   "بحث فوري على الويب، والتحقق من المصادر، وتوثيق المراجع",
+			HighlightsVI:   "Tìm kiếm web theo thời gian thực, xác minh và trích dẫn nguồn",
 		},
 		"status-report": {
 			Category:       "office",
@@ -39,11 +53,13 @@ var cardCopy = map[string]map[string]*ResourceCard{
 			SummaryEN:      "Turn project updates, blockers, and next steps into a weekly report with risks that need a decision.",
 			SummaryJA:      "進捗・ブロッカー・ToDo から今週の変化を抽出し、意思決定が必要なリスクを明示します。",
 			SummaryAR:      "تحويل مستجدات المشروع والعوائق والخطوات التالية إلى تقرير أسبوعي يبرز المخاطر التي تتطلب اتخاذ قرار.",
+			SummaryVI:      "Tổng hợp tiến độ, trở ngại và các việc tiếp theo thành báo cáo tuần, nêu rõ những rủi ro cần ra quyết định.",
 			Highlights:     "项目周报、风险清单",
 			HighlightsZHTW: "專案週報、風險清單",
 			HighlightsEN:   "Weekly status reports, risk logs",
 			HighlightsJA:   "週次進捗レポート・リスク一覧",
 			HighlightsAR:   "التقارير الأسبوعية لحالة المشروع وسجلات المخاطر",
+			HighlightsVI:   "Báo cáo tiến độ hằng tuần, danh sách rủi ro",
 		},
 		"market-close": {
 			Category:       "market",
@@ -52,11 +68,13 @@ var cardCopy = map[string]map[string]*ResourceCard{
 			SummaryEN:      "Turn timestamped quotes into a market-close brief that identifies the trading date, sources, and missing data.",
 			SummaryJA:      "タイムスタンプ付きの市況データを大引けブリーフに整理し、取引日・出典・欠損項目を明記します。",
 			SummaryAR:      "تحويل أسعار السوق المؤرخة إلى موجز إغلاق يوضح تاريخ التداول ومصادر البيانات والعناصر المفقودة.",
+			SummaryVI:      "Lập bản tin cuối phiên từ dữ liệu giá có ghi thời điểm, nêu rõ ngày giao dịch, nguồn và dữ liệu còn thiếu.",
 			Highlights:     "收盘简报",
 			HighlightsZHTW: "收盤簡報",
 			HighlightsEN:   "Market-close briefs",
 			HighlightsJA:   "大引け市況ブリーフ",
 			HighlightsAR:   "موجز إغلاق السوق",
+			HighlightsVI:   "Bản tin cuối phiên",
 		},
 		"code-review": {
 			Category:       "dev",
@@ -65,11 +83,13 @@ var cardCopy = map[string]map[string]*ResourceCard{
 			SummaryEN:      "Review code changes and organize findings, evidence, and suggested fixes by impact.",
 			SummaryJA:      "コード差分を読み解き、影響度順に課題・根拠・修正案を整理します。",
 			SummaryAR:      "مراجعة تغييرات الشيفرة وتنظيم الملاحظات والأدلة ومقترحات الإصلاح حسب درجة التأثير.",
+			SummaryVI:      "Rà soát các thay đổi trong mã nguồn, sắp xếp vấn đề, bằng chứng và đề xuất sửa lỗi theo mức độ ảnh hưởng.",
 			Highlights:     "PR 评审意见",
 			HighlightsZHTW: "PR 審查意見",
 			HighlightsEN:   "PR review findings",
 			HighlightsJA:   "PR レビュー指摘",
 			HighlightsAR:   "ملاحظات مراجعة طلبات الدمج (PR)",
+			HighlightsVI:   "Nhận xét khi rà soát PR",
 		},
 		"minimax-xlsx": {
 			Category:       "market",
@@ -78,11 +98,13 @@ var cardCopy = map[string]map[string]*ResourceCard{
 			SummaryEN:      "Merge worksheets, validate formulas and key values, and flag cells for review.",
 			SummaryJA:      "ワークシートを統合し、数式や主要数値を検証して確認が必要なセルを抽出します。",
 			SummaryAR:      "دمج أوراق العمل والتحقق من الصيغ والقيم الرئيسية وتحديد الخلايا التي تحتاج إلى مراجعة.",
+			SummaryVI:      "Gộp các trang tính, kiểm tra công thức và số liệu quan trọng, đánh dấu những ô cần xem lại.",
 			Highlights:     "合并工作簿、校验清单",
 			HighlightsZHTW: "合併活頁簿、校驗清單",
 			HighlightsEN:   "Merged workbooks, audit checklists",
 			HighlightsJA:   "統合ブック・検証チェックリスト",
 			HighlightsAR:   "دمج المصنفات وقوائم التدقيق",
+			HighlightsVI:   "Gộp sổ làm việc, lập danh sách kiểm tra",
 		},
 		"synthesize-research": {
 			Category:       "research",
@@ -91,11 +113,13 @@ var cardCopy = map[string]map[string]*ResourceCard{
 			SummaryEN:      "Group feedback by theme, keeping representative quotes and questions for follow-up.",
 			SummaryJA:      "フィードバックをテーマ別に整理し、代表的な原文と追跡すべき論点を残します。",
 			SummaryAR:      "تصنيف الملاحظات حسب الموضوع مع الاحتفاظ بالاقتباسات الممثلة والأسئلة التي تتطلب المتابعة.",
+			SummaryVI:      "Nhóm phản hồi theo chủ đề, giữ lại những trích dẫn tiêu biểu và các câu hỏi cần tìm hiểu thêm.",
 			Highlights:     "反馈主题摘要",
 			HighlightsZHTW: "回饋主題摘要",
 			HighlightsEN:   "Feedback theme summaries",
 			HighlightsJA:   "フィードバック要約",
 			HighlightsAR:   "ملخصات موضوعات الملاحظات",
+			HighlightsVI:   "Tóm tắt phản hồi theo chủ đề",
 		},
 		"pptx-generator": {
 			Category:       "editor",
@@ -104,11 +128,13 @@ var cardCopy = map[string]map[string]*ResourceCard{
 			SummaryEN:      "Turn source material into a presentation tailored to its audience, highlighting conclusions and evidence.",
 			SummaryJA:      "報告先に合わせて資料をプレゼンテーション化し、結論と根拠を明確に構成します。",
 			SummaryAR:      "تحويل المواد الأولية إلى عرض تقديمي ملائم للجمهور المستهدف مع إبراز الاستنتاجات والأدلة.",
+			SummaryVI:      "Chuyển tài liệu nguồn thành bài thuyết trình phù hợp với người nghe, làm nổi bật kết luận và bằng chứng.",
 			Highlights:     "汇报演示文稿",
 			HighlightsZHTW: "彙報簡報投影片",
 			HighlightsEN:   "Executive slide decks",
 			HighlightsJA:   "報告用スライド資料",
 			HighlightsAR:   "عروض تقديمية تنفيذية",
+			HighlightsVI:   "Bài thuyết trình cho ban điều hành",
 		},
 		"reconciliation": {
 			Category:       "market",
@@ -117,11 +143,13 @@ var cardCopy = map[string]map[string]*ResourceCard{
 			SummaryEN:      "Compare financial records and locate discrepancies and unmatched entries.",
 			SummaryJA:      "帳票を項目ごとに突合し、差額や未一致レコードを特定します。",
 			SummaryAR:      "مقارنة السجلات والجداول المالية بندًا ببند لتحديد الفروقات والقيود غير المتطابقة.",
+			SummaryVI:      "Đối chiếu sổ sách tài chính để tìm các khoản chênh lệch và những giao dịch chưa khớp.",
 			Highlights:     "对账差异表",
 			HighlightsZHTW: "對帳差異表",
 			HighlightsEN:   "Reconciliation variance sheets",
 			HighlightsJA:   "突合差異一覧",
 			HighlightsAR:   "جداول فروقات التسوية والمطابقة",
+			HighlightsVI:   "Bảng chênh lệch đối soát",
 		},
 		"kb-article": {
 			Category:       "sales",
@@ -130,11 +158,13 @@ var cardCopy = map[string]map[string]*ResourceCard{
 			SummaryEN:      "Turn recurring questions and verified answers into reusable support articles.",
 			SummaryJA:      "繰り返される問い合わせと確定済み回答を再利用可能なナレッジ記事に整理します。",
 			SummaryAR:      "تحويل الاستفسارات المتكررة والإجابات المعتمدة إلى مقالات دعم قابلة لإعادة الاستخدام.",
+			SummaryVI:      "Biên soạn câu hỏi thường gặp và câu trả lời đã xác minh thành bài viết hỗ trợ có thể dùng lại.",
 			Highlights:     "FAQ 条目",
 			HighlightsZHTW: "FAQ 條目",
 			HighlightsEN:   "FAQ knowledge articles",
 			HighlightsJA:   "FAQ ナレッジ記事",
 			HighlightsAR:   "مقالات الأسئلة الشائعة (FAQ)",
+			HighlightsVI:   "Bài viết giải đáp câu hỏi thường gặp",
 		},
 		"competitive-brief": {
 			Category:       "research",
@@ -143,11 +173,13 @@ var cardCopy = map[string]map[string]*ResourceCard{
 			SummaryEN:      "Compare competitor changes and industry developments in a source-backed brief.",
 			SummaryJA:      "競合の変化や業界動向を比較し、出典をたどれるブリーフにまとめます。",
 			SummaryAR:      "مقارنة تحركات المنافسين ومستجدات القطاع وإعداد موجز موثّق بالمصادر.",
+			SummaryVI:      "So sánh những thay đổi của đối thủ và diễn biến trong ngành, kèm nguồn tham khảo trong báo cáo.",
 			Highlights:     "行业简报",
 			HighlightsZHTW: "產業簡報",
 			HighlightsEN:   "Competitive & industry briefs",
 			HighlightsJA:   "競合・業界ブリーフ",
 			HighlightsAR:   "موجزات المنافسين والقطاع",
+			HighlightsVI:   "Báo cáo nhanh về đối thủ và ngành",
 		},
 		"draft-content": {
 			Category:       "editor",
@@ -156,11 +188,13 @@ var cardCopy = map[string]map[string]*ResourceCard{
 			SummaryEN:      "Adapt a topic for different audiences and channels in editable drafts.",
 			SummaryJA:      "同じテーマをターゲット層と配信チャネルに合わせて書き分け、編集可能な初稿を作成します。",
 			SummaryAR:      "تكييف الموضوع نفسه بما يناسب مختلف الجماهير وقنوات النشر وإعداد مسودات قابلة للتعديل.",
+			SummaryVI:      "Soạn bản nháp có thể chỉnh sửa theo từng nhóm độc giả và kênh truyền thông từ cùng một chủ đề.",
 			Highlights:     "多渠道文案",
 			HighlightsZHTW: "多管道文案",
 			HighlightsEN:   "Multi-channel copy drafts",
 			HighlightsJA:   "マルチチャネル文案",
 			HighlightsAR:   "مسودات محتوى متعددة القنوات",
+			HighlightsVI:   "Bản nháp nội dung đa kênh",
 		},
 		"video-editing": {
 			Category:       "editor",
@@ -169,11 +203,13 @@ var cardCopy = map[string]map[string]*ResourceCard{
 			SummaryEN:      "Trim video clips and combine them with stills and audio into a downloadable MP4.",
 			SummaryJA:      "動画クリップをカット編集し、画像や音声と組み合わせてダウンロード可能な MP4 を生成します。",
 			SummaryAR:      "قص مقاطع الفيديو ودمجها مع الصور والصوت لإنتاج ملف MP4 قابل للتنزيل.",
+			SummaryVI:      "Cắt ghép các đoạn video với ảnh tĩnh và âm thanh thành tệp MP4 có thể tải xuống.",
 			Highlights:     "视频剪辑、素材合成、配乐",
 			HighlightsZHTW: "影片剪輯、素材合成、配樂",
 			HighlightsEN:   "Clip trimming, asset assembly, audio mixing",
 			HighlightsJA:   "動画カット・素材合成・音声ミックス",
 			HighlightsAR:   "قص المقاطع، ودمج المواد، ومزج الصوت",
+			HighlightsVI:   "Cắt video, ghép tư liệu, trộn âm thanh",
 		},
 	},
 	"plugin": {
@@ -184,11 +220,13 @@ var cardCopy = map[string]map[string]*ResourceCard{
 			SummaryEN:      "Use a Tavily API key to search the web, extract pages, and explore websites.",
 			SummaryJA:      "Tavily API Key を使って Web 検索、本文抽出、サイト内探索を行います。",
 			SummaryAR:      "استخدام مفتاح Tavily API للبحث على الويب واستخراج نصوص الصفحات واستكشاف محتوى المواقع.",
+			SummaryVI:      "Dùng khóa API Tavily để tìm kiếm trên web, trích xuất nội dung trang và khám phá các trang web.",
 			Highlights:     "网页搜索、正文提取、站点地图与抓取",
 			HighlightsZHTW: "網頁搜尋、正文擷取、網站地圖與抓取",
 			HighlightsEN:   "Web search, content extraction, sitemaps & crawling",
 			HighlightsJA:   "Web検索・本文抽出・サイト巡回",
 			HighlightsAR:   "بحث الويب، واستخراج المحتوى، وخرائط المواقع والزحف",
+			HighlightsVI:   "Tìm kiếm web, trích xuất nội dung, lập sơ đồ trang và thu thập dữ liệu",
 		},
 		"stock": {
 			Category:       "market",
@@ -197,11 +235,13 @@ var cardCopy = map[string]map[string]*ResourceCard{
 			SummaryEN:      "Look up the three major mainland China stock indices and individual stock quotes with timestamps.",
 			SummaryJA:      "中国本土の主要3指数（上海・深セン・創業板）と個別銘柄スナップショットを時刻付きで照会します。",
 			SummaryAR:      "الاستعلام عن مؤشرات الأسهم الرئيسية الثلاثة في البر الرئيسي الصيني ولقطات أسعار الأسهم الفردية مع وقت التسعير.",
+			SummaryVI:      "Tra cứu ba chỉ số chứng khoán chính của Trung Quốc đại lục và giá từng cổ phiếu, kèm thời điểm ghi nhận.",
 			Highlights:     "三大指数、个股行情快照",
 			HighlightsZHTW: "三大指數、個股行情快照",
 			HighlightsEN:   "Major indices, stock quote snapshots",
 			HighlightsJA:   "主要3指数・個別銘柄スナップショット",
 			HighlightsAR:   "المؤشرات الرئيسية الثلاثة ولقطات أسعار الأسهم",
+			HighlightsVI:   "Chỉ số chính, giá cổ phiếu tại thời điểm tra cứu",
 		},
 		"github": {
 			Category:       "dev",
@@ -210,11 +250,13 @@ var cardCopy = map[string]map[string]*ResourceCard{
 			SummaryEN:      "Connect with a personal access token (PAT) or GitHub OAuth to read pull requests, issues, and commits in authorized repositories. With write permission, create issues, add comments, create branches, open pull requests, and push to work branches.",
 			SummaryJA:      "個人アクセストークン（PAT）または GitHub OAuth で連携し、許可済みリポジトリの PR・Issue・コミットを参照します。書き込み権限があれば Issue 作成、コメント、ブランチ・PR 作成、作業ブランチへのプッシュが可能です。",
 			SummaryAR:      "الاتصال عبر رمز الوصول الشخصي (PAT) أو تفويض GitHub OAuth لقراءة طلبات الدمج والمشكلات والالتزامات في المستودعات المصرح بها. ومع صلاحية الكتابة يمكن إنشاء المشكلات وإضافة التعليقات وإنشاء الفروع وفتح طلبات الدمج والدفع إلى فروع العمل.",
+			SummaryVI:      "Kết nối bằng mã truy cập cá nhân (PAT) hoặc GitHub OAuth để đọc pull request (PR), issue và commit trong các kho mã được cấp quyền. Khi có quyền ghi, bạn có thể tạo issue, bình luận, tạo nhánh, mở PR và đẩy mã lên nhánh làm việc.",
 			Highlights:     "PR 与 Issue 查询、建单、评论、创建 PR",
 			HighlightsZHTW: "PR 與 Issue 查詢、開單、留言、建立 PR",
 			HighlightsEN:   "PR & issue lookup, issue creation, comments, opening PRs",
 			HighlightsJA:   "PR・Issue照会、起票、コメント、PR作成",
 			HighlightsAR:   "الاستعلام عن طلبات الدمج والمشكلات، وإنشاء المشكلات، والتعليقات، وفتح طلبات الدمج",
+			HighlightsVI:   "Tra cứu PR và issue, tạo issue, bình luận và mở PR",
 		},
 		"feishu": {
 			Category:       "office",
@@ -223,11 +265,13 @@ var cardCopy = map[string]map[string]*ResourceCard{
 			SummaryEN:      "Read Feishu Docs. With write permission, create Docx documents and append or edit plain-text blocks.",
 			SummaryJA:      "Feishu Docs を読み取ります。書き込み権限があれば Docx 作成や指定プレーンテキストブロックの追記・編集が可能です。",
 			SummaryAR:      "قراءة مستندات Feishu السحابية؛ ومع صلاحية الكتابة يمكن إنشاء مستندات Docx وإلحاق كتل النصوص العادية المحددة أو تعديلها.",
+			SummaryVI:      "Đọc tài liệu Feishu. Khi có quyền ghi, bạn có thể tạo tài liệu Docx và thêm hoặc chỉnh sửa các khối văn bản thuần túy.",
 			Highlights:     "文档读取、创建、编辑正文",
 			HighlightsZHTW: "文件讀取、建立、編輯正文",
 			HighlightsEN:   "Read, create & edit documents",
 			HighlightsJA:   "ドキュメント閲覧・作成・本文編集",
 			HighlightsAR:   "قراءة المستندات وإنشاؤها وتعديلها",
+			HighlightsVI:   "Đọc, tạo và chỉnh sửa tài liệu",
 		},
 		"feishu-workbooks": {
 			Category:       "office",
@@ -236,11 +280,13 @@ var cardCopy = map[string]map[string]*ResourceCard{
 			SummaryEN:      "With permission, read and create spreadsheets and Bases; edit explicit cell ranges or records.",
 			SummaryJA:      "許可範囲内でスプレッドシートや Base を閲覧・作成し、指定セル範囲やレコードを編集します。",
 			SummaryAR:      "قراءة وإنشاء جداول البيانات وقواعد البيانات متعددة الأبعاد المصرح بها، والكتابة في نطاقات خلايا أو سجلات محددة.",
+			SummaryVI:      "Đọc và tạo bảng tính cũng như bảng dữ liệu Base theo quyền được cấp, chỉnh sửa vùng ô hoặc bản ghi được chỉ định.",
 			Highlights:     "表格读取、创建、单元格及记录编辑",
 			HighlightsZHTW: "表格讀取、建立、儲存格及記錄編輯",
 			HighlightsEN:   "Workbook lookup, creation, cell & record edits",
 			HighlightsJA:   "シート照会・作成・セルおよびレコード編集",
 			HighlightsAR:   "قراءة الجداول وإنشاؤها وتعديل الخلايا والسجلات",
+			HighlightsVI:   "Tra cứu và tạo bảng tính, sửa ô và bản ghi",
 		},
 		"feishu-wiki": {
 			Category:       "office",
@@ -249,11 +295,13 @@ var cardCopy = map[string]map[string]*ResourceCard{
 			SummaryEN:      "Browse Wiki spaces and nodes. With write permission, create pages and edit titles.",
 			SummaryJA:      "アプリから参照可能な Wiki スペースと階層を閲覧します。書き込み権限があればページ作成やタイトル変更が可能です。",
 			SummaryAR:      "تصفح مساحات وفهارس قاعدة المعرفة (Wiki) المرئية للتطبيق؛ ومع صلاحية الكتابة يمكن إنشاء الصفحات وتعديل العناوين.",
+			SummaryVI:      "Duyệt các không gian và mục trong Wiki. Khi có quyền ghi, bạn có thể tạo trang và sửa tiêu đề.",
 			Highlights:     "知识库浏览、建页、改标题",
 			HighlightsZHTW: "知識庫瀏覽、建頁、改標題",
 			HighlightsEN:   "Wiki browsing, page creation, title edits",
 			HighlightsJA:   "Wiki閲覧・ページ作成・タイトル編集",
 			HighlightsAR:   "تصفح قاعدة المعرفة وإنشاء الصفحات وتعديل العناوين",
+			HighlightsVI:   "Duyệt Wiki, tạo trang, sửa tiêu đề",
 		},
 		"feishu-minutes": {
 			Category:       "office",
@@ -262,11 +310,13 @@ var cardCopy = map[string]map[string]*ResourceCard{
 			SummaryEN:      "Read metadata and a transcript for an authorized Minutes recording.",
 			SummaryJA:      "許可された Feishu Minutes 録画のメタデータと文字起こしを読み取ります。",
 			SummaryAR:      "قراءة بيانات التسجيل والتفريغ النصي لملفات Feishu Minutes المصرح بها.",
+			SummaryVI:      "Đọc siêu dữ liệu và bản chép lời của bản ghi Feishu Minutes được phép truy cập.",
 			Highlights:     "飞书妙记只读",
 			HighlightsZHTW: "飛書妙記唯讀",
 			HighlightsEN:   "Feishu Minutes (read-only)",
 			HighlightsJA:   "Feishu Minutes（読み取り専用）",
 			HighlightsAR:   "Feishu Minutes (للقراءة فقط)",
+			HighlightsVI:   "Feishu Minutes (chỉ đọc)",
 		},
 		"feishu-meetings": {
 			Category:       "office",
@@ -275,11 +325,13 @@ var cardCopy = map[string]map[string]*ResourceCard{
 			SummaryEN:      "Read a specified meeting within the app’s permissions.",
 			SummaryJA:      "アプリの権限範囲内で指定した会議情報を読み取ります。",
 			SummaryAR:      "قراءة تفاصيل اجتماع محدد ضمن نطاق صلاحيات التطبيق.",
+			SummaryVI:      "Xem thông tin cuộc họp được chỉ định trong phạm vi quyền của ứng dụng.",
 			Highlights:     "飞书会议只读",
 			HighlightsZHTW: "飛書會議唯讀",
 			HighlightsEN:   "Feishu Meetings (read-only)",
 			HighlightsJA:   "Feishu 会議（読み取り専用）",
 			HighlightsAR:   "اجتماعات Feishu (للقراءة فقط)",
+			HighlightsVI:   "Cuộc họp Feishu (chỉ đọc)",
 		},
 		"feishu-tasks": {
 			Category:       "office",
@@ -288,11 +340,13 @@ var cardCopy = map[string]map[string]*ResourceCard{
 			SummaryEN:      "Read, create and edit authorized to-dos without assignment or reminders.",
 			SummaryJA:      "許可されたタスクの閲覧・作成・編集を行います（担当割り当てやリマインダー設定は対象外）。",
 			SummaryAR:      "عرض وإنشاء وتعديل المهام المصرح بها للتطبيق دون تعيين الأعضاء أو إضافة تذكيرات.",
+			SummaryVI:      "Xem, tạo và sửa việc cần làm theo quyền được cấp, không giao việc hay gửi lời nhắc.",
 			Highlights:     "待办列表、创建、编辑",
 			HighlightsZHTW: "待辦清單、建立、編輯",
 			HighlightsEN:   "List, create & edit to-dos",
 			HighlightsJA:   "タスク一覧・作成・編集",
 			HighlightsAR:   "عرض المهام وإنشاؤها وتعديلها",
+			HighlightsVI:   "Liệt kê, tạo và sửa việc cần làm",
 		},
 		"feishu-approvals": {
 			Category:       "office",
@@ -301,11 +355,13 @@ var cardCopy = map[string]map[string]*ResourceCard{
 			SummaryEN:      "Read approval status by instance code without form data or attachments.",
 			SummaryJA:      "申請番号から承認ステータスのみを読み取り専用で照会します（フォーム内容・添付は返却しません）。",
 			SummaryAR:      "الاستعلام عن حالة الموافقة برقم الطلب للقراءة فقط دون إرجاع بيانات النموذج أو المرفقات.",
+			SummaryVI:      "Tra cứu trạng thái phê duyệt bằng mã yêu cầu, không lấy dữ liệu biểu mẫu hay tệp đính kèm.",
 			Highlights:     "飞书审批只读",
 			HighlightsZHTW: "飛書簽核唯讀",
 			HighlightsEN:   "Feishu Approvals (read-only)",
 			HighlightsJA:   "Feishu 承認（読み取り専用）",
 			HighlightsAR:   "موافقات Feishu (للقراءة فقط)",
+			HighlightsVI:   "Phê duyệt trên Feishu (chỉ đọc)",
 		},
 		"feishu-calendar": {
 			Category:       "office",
@@ -314,11 +370,13 @@ var cardCopy = map[string]map[string]*ResourceCard{
 			SummaryEN:      "Browse calendars and events. Create and edit authorized events without adding attendees or sending updates.",
 			SummaryJA:      "カレンダーと予定を参照します。書き込み権限があれば参加者追加や通知送信なしで予定を作成・編集できます。",
 			SummaryAR:      "عرض التقويمات والمواعيد؛ ومع صلاحية الكتابة يمكن إنشاء المواعيد المصرح بها وتعديلها دون إضافة مشاركين أو إرسال إشعارات.",
+			SummaryVI:      "Xem lịch và sự kiện. Tạo và sửa sự kiện theo quyền được cấp, không thêm người tham dự hay gửi thông báo cập nhật.",
 			Highlights:     "日历查询、日程创建与编辑",
 			HighlightsZHTW: "行事曆查詢、行程建立與編輯",
 			HighlightsEN:   "Calendar lookup, event creation & edits",
 			HighlightsJA:   "カレンダー照会・予定作成・編集",
 			HighlightsAR:   "الاستعلام عن التقويم وإنشاء المواعيد وتعديلها",
+			HighlightsVI:   "Tra cứu lịch, tạo và sửa sự kiện",
 		},
 		"wecom-docs": {
 			Category:       "office",
@@ -327,11 +385,13 @@ var cardCopy = map[string]map[string]*ResourceCard{
 			SummaryEN:      "Read authorized documents, import new documents from existing media, append text or rename.",
 			SummaryJA:      "許可されたドキュメントを読み取り、既存素材からの新規取り込み・本文追記・名称変更を行います。",
 			SummaryAR:      "قراءة المستندات المصرح بها وإنشاء مستندات جديدة من المواد الموجودة أو إلحاق النص أو إعادة التسمية.",
+			SummaryVI:      "Đọc tài liệu được phép truy cập, nhập tài liệu mới từ tư liệu có sẵn, thêm văn bản hoặc đổi tên.",
 			Highlights:     "企微文档",
 			HighlightsZHTW: "企微文件",
 			HighlightsEN:   "WeCom Documents",
 			HighlightsJA:   "WeCom ドキュメント",
 			HighlightsAR:   "مستندات WeCom",
+			HighlightsVI:   "Tài liệu WeCom",
 		},
 		"wecom-workbooks": {
 			Category:       "office",
@@ -340,11 +400,13 @@ var cardCopy = map[string]map[string]*ResourceCard{
 			SummaryEN:      "Read workbooks and smart sheets, add tabs, set cells, create smart sheets or write records.",
 			SummaryJA:      "オンライン表・スマートシートを照会し、シート追加・セル設定・新規作成・レコード書き込みを行います。",
 			SummaryAR:      "الاستعلام عن الجداول عبر الإنترنت والجداول الذكية، وإضافة أوراق عمل وتعيين الخلايا وإنشاء جداول ذكية أو كتابة السجلات.",
+			SummaryVI:      "Đọc bảng tính và bảng thông minh, thêm trang tính, nhập dữ liệu vào ô, tạo bảng thông minh hoặc ghi bản ghi.",
 			Highlights:     "企微表格",
 			HighlightsZHTW: "企微表格",
 			HighlightsEN:   "WeCom Workbooks",
 			HighlightsJA:   "WeCom ワークブック",
 			HighlightsAR:   "جداول WeCom",
+			HighlightsVI:   "Bảng tính WeCom",
 		},
 		"wecom-smartpages": {
 			Category:       "office",
@@ -353,11 +415,13 @@ var cardCopy = map[string]map[string]*ResourceCard{
 			SummaryEN:      "Read or create smart documents and rename pages. Not a knowledge-base connector.",
 			SummaryJA:      "スマートドキュメントの閲覧・新規作成・ページ名変更を行います（ナレッジベース連携ではありません）。",
 			SummaryAR:      "قراءة المستندات الذكية أو إنشاؤها وتعديل أسماء الصفحات، ولا يُعد موصلاً لقاعدة المعرفة.",
+			SummaryVI:      "Đọc hoặc tạo tài liệu thông minh và đổi tên trang. Công cụ này không kết nối với kho kiến thức.",
 			Highlights:     "企微智能文档",
 			HighlightsZHTW: "企微智慧文件",
 			HighlightsEN:   "WeCom Smart Documents",
 			HighlightsJA:   "WeCom スマートドキュメント",
 			HighlightsAR:   "مستندات WeCom الذكية",
+			HighlightsVI:   "Tài liệu thông minh WeCom",
 		},
 		"wecom-meetings": {
 			Category:       "office",
@@ -366,11 +430,13 @@ var cardCopy = map[string]map[string]*ResourceCard{
 			SummaryEN:      "Read meetings and authorized notes or schedule a single online meeting without guests.",
 			SummaryJA:      "会議や許可済み議事録を照会し、参加者招待なしの単発オンライン会議を予約します。",
 			SummaryAR:      "الاستعلام عن الاجتماعات ومحاضرها المصرح بها أو جدولة اجتماع فردي عبر الإنترنت دون دعوة مشاركين.",
+			SummaryVI:      "Xem thông tin cuộc họp và ghi chú được phép truy cập hoặc lên lịch một cuộc họp trực tuyến không lặp lại, không mời khách.",
 			Highlights:     "企微会议与纪要",
 			HighlightsZHTW: "企微會議與紀要",
 			HighlightsEN:   "WeCom Meetings & Notes",
 			HighlightsJA:   "WeCom 会議・議事録",
 			HighlightsAR:   "اجتماعات ومحاضر WeCom",
+			HighlightsVI:   "Cuộc họp và ghi chú WeCom",
 		},
 		"wecom-tasks": {
 			Category:       "office",
@@ -379,11 +445,13 @@ var cardCopy = map[string]map[string]*ResourceCard{
 			SummaryEN:      "Read or create to-dos and edit their titles and descriptions.",
 			SummaryJA:      "ToDo の照会・新規作成およびタイトル・説明の編集を行います。",
 			SummaryAR:      "الاستعلام عن المهام أو إنشاؤها وتعديل عناوينها وأوصافها.",
+			SummaryVI:      "Xem hoặc tạo việc cần làm, sửa tiêu đề và mô tả.",
 			Highlights:     "企微待办",
 			HighlightsZHTW: "企微待辦",
 			HighlightsEN:   "WeCom To-dos",
 			HighlightsJA:   "WeCom ToDo",
 			HighlightsAR:   "مهام WeCom",
+			HighlightsVI:   "Việc cần làm trên WeCom",
 		},
 		"wecom-calendar": {
 			Category:       "office",
@@ -392,11 +460,13 @@ var cardCopy = map[string]map[string]*ResourceCard{
 			SummaryEN:      "Read calendar events and create or edit private, single events with no attendees.",
 			SummaryJA:      "予定を照会し、参加者なしの個人向け単発予定を作成・編集します。",
 			SummaryAR:      "الاستعلام عن مواعيد التقويم، وإنشاء أو تعديل مواعيد خاصة فردية لصاحب التفويض دون مشاركين.",
+			SummaryVI:      "Xem các sự kiện trên lịch, tạo hoặc sửa sự kiện riêng tư không lặp lại và không có người tham dự.",
 			Highlights:     "企微日程",
 			HighlightsZHTW: "企微行程",
 			HighlightsEN:   "WeCom Calendar",
 			HighlightsJA:   "WeCom カレンダー",
 			HighlightsAR:   "تقويم WeCom",
+			HighlightsVI:   "Lịch WeCom",
 		},
 		WechatDraftKey: {
 			Category:       "office",
@@ -405,11 +475,13 @@ var cardCopy = map[string]map[string]*ResourceCard{
 			SummaryEN:      "Save articles to the linked WeChat Official Account draft box without publishing or broadcasting.",
 			SummaryJA:      "連携済みの WeChat 公式アカウントの下書き箱へ記事を保存します（公開・一斉配信は行いません）。",
 			SummaryAR:      "حفظ المقالات في صندوق المسودات بحساب WeChat الرسمي المرتبط دون نشر أو بث جماعي.",
+			SummaryVI:      "Lưu bài viết vào hộp thư nháp của tài khoản WeChat chính thức đã liên kết, không đăng bài hay gửi hàng loạt.",
 			Highlights:     "图文草稿、封面和配图",
 			HighlightsZHTW: "圖文草稿、封面與配圖",
 			HighlightsEN:   "Article drafts, cover and inline images",
 			HighlightsJA:   "記事下書き・カバーおよび本文画像",
 			HighlightsAR:   "مسودات المقالات وصور الغلاف والصور المضمنة",
+			HighlightsVI:   "Bản nháp bài viết, ảnh bìa và ảnh trong bài",
 		},
 		"hithink": {
 			Category:       "market",
@@ -418,11 +490,13 @@ var cardCopy = map[string]map[string]*ResourceCard{
 			SummaryEN:      "Retrieve current A-share prices, historical quotes, and financial indicators for market reports.",
 			SummaryJA:      "中国 A 株の現在値・過去推移・財務指標を取得し、市況レポート作成に引用します。",
 			SummaryAR:      "الاستعلام عن الأسعار الفورية لأسهم الفئة A والبيانات التاريخية والمؤشرات المالية لإدراجها في تقارير السوق.",
+			SummaryVI:      "Tra cứu giá hiện tại, lịch sử giá và các chỉ số tài chính của cổ phiếu hạng A để lập báo cáo thị trường.",
 			Highlights:     "行情快照、历史行情、财务指标",
 			HighlightsZHTW: "行情快照、歷史行情、財務指標",
 			HighlightsEN:   "Quote snapshots, price history, financial metrics",
 			HighlightsJA:   "市況スナップショット・過去推移・財務指標",
 			HighlightsAR:   "لقطات الأسعار، والبيانات التاريخية، والمؤشرات المالية",
+			HighlightsVI:   "Giá tại thời điểm tra cứu, lịch sử giá, chỉ số tài chính",
 		},
 		"tencent_meeting": {
 			Category:       "office",
@@ -431,11 +505,13 @@ var cardCopy = map[string]map[string]*ResourceCard{
 			SummaryEN:      "Find recordings, transcripts, and AI minutes for completed Tencent Meetings.",
 			SummaryJA:      "完了した Tencent Meeting の録画・文字起こし・AI 議事録を検索して議論内容を確認します。",
 			SummaryAR:      "البحث عن التسجيلات والتفريغات النصية والملخصات الذكية لاجتماعات Tencent Meeting المنتهية لمراجعة النقاشات.",
+			SummaryVI:      "Tìm bản ghi, bản chép lời và biên bản do AI lập cho các cuộc họp đã kết thúc trên Tencent Meeting.",
 			Highlights:     "会议记录、转写与纪要",
 			HighlightsZHTW: "會議記錄、逐字稿與紀要",
 			HighlightsEN:   "Meeting logs, transcripts & AI minutes",
 			HighlightsJA:   "会議記録・文字起こし・AI議事録",
 			HighlightsAR:   "سجلات الاجتماعات والتفريغ النصي والملخصات الذكية",
+			HighlightsVI:   "Nhật ký cuộc họp, bản chép lời và biên bản do AI lập",
 		},
 		"exa": {
 			Category:       "research",
@@ -444,11 +520,13 @@ var cardCopy = map[string]map[string]*ResourceCard{
 			SummaryEN:      "Search public web pages and return source links for verification.",
 			SummaryJA:      "公開 Web ページを検索し、検証可能な出典リンク付きで返却します。",
 			SummaryAR:      "البحث في صفحات الويب العامة وإرجاع روابط المصادر لتسهيل التحقق والتوثيق.",
+			SummaryVI:      "Tìm kiếm trên các trang web công khai và trả về liên kết nguồn để kiểm chứng.",
 			Highlights:     "公开网页检索",
 			HighlightsZHTW: "公開網頁檢索",
 			HighlightsEN:   "Public web search",
 			HighlightsJA:   "公開Web検索",
 			HighlightsAR:   "البحث في الويب العام",
+			HighlightsVI:   "Tìm kiếm trên web công khai",
 		},
 		"zhipu": {
 			Category:       "research",
@@ -457,11 +535,13 @@ var cardCopy = map[string]map[string]*ResourceCard{
 			SummaryEN:      "Search the public web for current sources to check a claim.",
 			SummaryJA:      "公開 Web 情報を検索し、事実確認のための最新ソースを収集します。",
 			SummaryAR:      "البحث في المصادر العامة عبر الإنترنت للعثور على أحدث المراجع والتحقق من المعلومات.",
+			SummaryVI:      "Tìm các nguồn thông tin mới trên web công khai để kiểm chứng một nhận định.",
 			Highlights:     "联网搜索",
 			HighlightsZHTW: "聯網搜尋",
 			HighlightsEN:   "Online web search",
 			HighlightsJA:   "オンラインWeb検索",
 			HighlightsAR:   "البحث عبر الإنترنت",
+			HighlightsVI:   "Tìm kiếm trực tuyến",
 		},
 		"dingtalk": {
 			Category:       "office",
@@ -470,11 +550,13 @@ var cardCopy = map[string]map[string]*ResourceCard{
 			SummaryEN:      "Use all DingTalk To-dos tools exposed to the authorized account.",
 			SummaryJA:      "認可済み DingTalk アカウントに公開されているすべての ToDo ツールを利用します。",
 			SummaryAR:      "استخدام جميع أدوات مهام DingTalk المتاحة للحساب المفوض.",
+			SummaryVI:      "Dùng tất cả công cụ quản lý việc cần làm trên DingTalk mà tài khoản được cấp quyền sử dụng.",
 			Highlights:     "钉钉待办官方 MCP",
 			HighlightsZHTW: "釘釘待辦官方 MCP",
 			HighlightsEN:   "DingTalk To-dos MCP",
 			HighlightsJA:   "DingTalk ToDo 公式 MCP",
 			HighlightsAR:   "MCP الرسمي لمهام DingTalk",
+			HighlightsVI:   "MCP quản lý việc cần làm trên DingTalk",
 		},
 		"dingtalk-docs": {
 			Category:       "office",
@@ -483,11 +565,13 @@ var cardCopy = map[string]map[string]*ResourceCard{
 			SummaryEN:      "Use all DingTalk Documents tools exposed to the authorized account.",
 			SummaryJA:      "認可済み DingTalk アカウントに公開されているすべてのドキュメントツールを利用します。",
 			SummaryAR:      "استخدام جميع أدوات مستندات DingTalk المتاحة للحساب المفوض.",
+			SummaryVI:      "Dùng tất cả công cụ tài liệu DingTalk mà tài khoản được cấp quyền sử dụng.",
 			Highlights:     "钉钉文档官方 MCP",
 			HighlightsZHTW: "釘釘文件官方 MCP",
 			HighlightsEN:   "DingTalk Documents MCP",
 			HighlightsJA:   "DingTalk ドキュメント公式 MCP",
 			HighlightsAR:   "MCP الرسمي لمستندات DingTalk",
+			HighlightsVI:   "MCP tài liệu DingTalk",
 		},
 		"dingtalk-sheets": {
 			Category:       "office",
@@ -496,11 +580,13 @@ var cardCopy = map[string]map[string]*ResourceCard{
 			SummaryEN:      "Use all DingTalk Sheets tools exposed to the authorized account.",
 			SummaryJA:      "認可済み DingTalk アカウントに公開されているすべてのスプレッドシートツールを利用します。",
 			SummaryAR:      "استخدام جميع أدوات جداول بيانات DingTalk المتاحة للحساب المفوض.",
+			SummaryVI:      "Dùng tất cả công cụ bảng tính DingTalk mà tài khoản được cấp quyền sử dụng.",
 			Highlights:     "钉钉表格官方 MCP",
 			HighlightsZHTW: "釘釘表格官方 MCP",
 			HighlightsEN:   "DingTalk Sheets MCP",
 			HighlightsJA:   "DingTalk シート公式 MCP",
 			HighlightsAR:   "MCP الرسمي لجداول DingTalk",
+			HighlightsVI:   "MCP bảng tính DingTalk",
 		},
 		"dingtalk-aitable": {
 			Category:       "office",
@@ -509,11 +595,13 @@ var cardCopy = map[string]map[string]*ResourceCard{
 			SummaryEN:      "Use all DingTalk AI Tables tools exposed to the authorized account.",
 			SummaryJA:      "認可済み DingTalk アカウントに公開されているすべての AI テーブルツールを利用します。",
 			SummaryAR:      "استخدام جميع أدوات جداول الذكاء الاصطناعي في DingTalk المتاحة للحساب المفوض.",
+			SummaryVI:      "Dùng tất cả công cụ bảng dữ liệu AI trên DingTalk mà tài khoản được cấp quyền sử dụng.",
 			Highlights:     "钉钉AI 表格官方 MCP",
 			HighlightsZHTW: "釘釘 AI 表格官方 MCP",
 			HighlightsEN:   "DingTalk AI Tables MCP",
 			HighlightsJA:   "DingTalk AI テーブル公式 MCP",
 			HighlightsAR:   "MCP الرسمي لجداول الذكاء الاصطناعي في DingTalk",
+			HighlightsVI:   "MCP bảng dữ liệu AI trên DingTalk",
 		},
 		"dingtalk-calendar": {
 			Category:       "office",
@@ -522,11 +610,13 @@ var cardCopy = map[string]map[string]*ResourceCard{
 			SummaryEN:      "Use all DingTalk Calendar tools exposed to the authorized account.",
 			SummaryJA:      "認可済み DingTalk アカウントに公開されているすべてのカレンダーツールを利用します。",
 			SummaryAR:      "استخدام جميع أدوات تقويم DingTalk المتاحة للحساب المفوض.",
+			SummaryVI:      "Dùng tất cả công cụ lịch DingTalk mà tài khoản được cấp quyền sử dụng.",
 			Highlights:     "钉钉日历官方 MCP",
 			HighlightsZHTW: "釘釘行事曆官方 MCP",
 			HighlightsEN:   "DingTalk Calendar MCP",
 			HighlightsJA:   "DingTalk カレンダー公式 MCP",
 			HighlightsAR:   "MCP الرسمي لتقويم DingTalk",
+			HighlightsVI:   "MCP lịch DingTalk",
 		},
 		"dingtalk-wiki": {
 			Category:       "office",
@@ -535,11 +625,13 @@ var cardCopy = map[string]map[string]*ResourceCard{
 			SummaryEN:      "Use all DingTalk Wiki tools exposed to the authorized account.",
 			SummaryJA:      "認可済み DingTalk アカウントに公開されているすべてのナレッジベースツールを利用します。",
 			SummaryAR:      "استخدام جميع أدوات قاعدة معرفة DingTalk المتاحة للحساب المفوض.",
+			SummaryVI:      "Dùng tất cả công cụ Wiki trên DingTalk mà tài khoản được cấp quyền sử dụng.",
 			Highlights:     "钉钉知识库官方 MCP",
 			HighlightsZHTW: "釘釘知識庫官方 MCP",
 			HighlightsEN:   "DingTalk Wiki MCP",
 			HighlightsJA:   "DingTalk Wiki 公式 MCP",
 			HighlightsAR:   "MCP الرسمي لقاعدة معرفة DingTalk",
+			HighlightsVI:   "MCP Wiki trên DingTalk",
 		},
 		"dingtalk-minutes": {
 			Category:       "office",
@@ -548,11 +640,13 @@ var cardCopy = map[string]map[string]*ResourceCard{
 			SummaryEN:      "Use all DingTalk Minutes tools exposed to the authorized account.",
 			SummaryJA:      "認可済み DingTalk アカウントに公開されているすべての議事録（Minutes）ツールを利用します。",
 			SummaryAR:      "استخدام جميع أدوات محاضر DingTalk Minutes المتاحة للحساب المفوض.",
+			SummaryVI:      "Dùng tất cả công cụ ghi biên bản cuộc họp trên DingTalk mà tài khoản được cấp quyền sử dụng.",
 			Highlights:     "钉钉闪记官方 MCP",
 			HighlightsZHTW: "釘釘閃記官方 MCP",
 			HighlightsEN:   "DingTalk Minutes MCP",
 			HighlightsJA:   "DingTalk Minutes 公式 MCP",
 			HighlightsAR:   "MCP الرسمي لمحاضر DingTalk Minutes",
+			HighlightsVI:   "MCP biên bản cuộc họp trên DingTalk",
 		},
 		"dingtalk-approvals": {
 			Category:       "office",
@@ -561,11 +655,13 @@ var cardCopy = map[string]map[string]*ResourceCard{
 			SummaryEN:      "Read approval state by instance ID without retrieving the approval form.",
 			SummaryJA:      "申請 ID からワークフロー承認ステータスのみを照会します（フォーム内容は取得しません）。",
 			SummaryAR:      "الاستعلام عن حالة موافقة سير العمل برقم الطلب دون قراءة نموذج الموافقة.",
+			SummaryVI:      "Tra cứu trạng thái phê duyệt bằng ID yêu cầu, không lấy biểu mẫu phê duyệt.",
 			Highlights:     "钉钉应用审批只读",
 			HighlightsZHTW: "釘釘應用簽核唯讀",
 			HighlightsEN:   "DingTalk App Approvals (read-only)",
 			HighlightsJA:   "DingTalk 承認（読み取り専用）",
 			HighlightsAR:   "موافقات تطبيق DingTalk (للقراءة فقط)",
+			HighlightsVI:   "Phê duyệt trên ứng dụng DingTalk (chỉ đọc)",
 		},
 		"dingtalk-meetings": {
 			Category:       "office",
@@ -574,11 +670,13 @@ var cardCopy = map[string]map[string]*ResourceCard{
 			SummaryEN:      "Read meeting metadata without joining links or participant details.",
 			SummaryJA:      "指定した会議の基本メタデータを読み取ります（参加リンクや参加者情報は返却しません）。",
 			SummaryAR:      "قراءة البيانات الأساسية للاجتماع المحدد دون إرجاع رابط الانضمام أو بيانات المشاركين.",
+			SummaryVI:      "Đọc siêu dữ liệu cuộc họp, không lấy liên kết tham gia hay thông tin chi tiết về người tham dự.",
 			Highlights:     "钉钉应用会议只读",
 			HighlightsZHTW: "釘釘應用會議唯讀",
 			HighlightsEN:   "DingTalk App Meetings (read-only)",
 			HighlightsJA:   "DingTalk 会議（読み取り専用）",
 			HighlightsAR:   "اجتماعات تطبيق DingTalk (للقراءة فقط)",
+			HighlightsVI:   "Cuộc họp trên ứng dụng DingTalk (chỉ đọc)",
 		},
 		"fxiaoke": {
 			Category:       "sales",
@@ -587,11 +685,13 @@ var cardCopy = map[string]map[string]*ResourceCard{
 			SummaryEN:      "Look up customers, sales opportunities, and follow-up records within the connected account’s scope.",
 			SummaryJA:      "連携アカウントの権限範囲内で顧客・商談・フォロー履歴を照会します。",
 			SummaryAR:      "الاستعلام عن العملاء والفرص البيعية وسجلات المتابعة ضمن نطاق صلاحيات الحساب المرتبط.",
+			SummaryVI:      "Tra cứu khách hàng, cơ hội bán hàng và lịch sử liên hệ trong phạm vi quyền của tài khoản đã kết nối.",
 			Highlights:     "客户与商机查询、跟进记录",
 			HighlightsZHTW: "客戶與商機查詢、跟進記錄",
 			HighlightsEN:   "Account & opportunity lookup, follow-up logs",
 			HighlightsJA:   "顧客・商談照会、フォロー履歴",
 			HighlightsAR:   "الاستعلام عن العملاء والفرص البيعية وسجلات المتابعة",
+			HighlightsVI:   "Tra cứu khách hàng và cơ hội, xem nhật ký liên hệ",
 		},
 		"amap": {
 			Category:       "sales",
@@ -600,11 +700,13 @@ var cardCopy = map[string]map[string]*ResourceCard{
 			SummaryEN:      "Find store locations, distances, and driving routes to plan customer visits.",
 			SummaryJA:      "店舗位置・距離・車でのルートを検索し、顧客訪問計画を立案します。",
 			SummaryAR:      "البحث عن مواقع المتاجر والمسافات ومسارات القيادة لتخطيط زيارات العملاء.",
+			SummaryVI:      "Tìm vị trí cửa hàng, khoảng cách và tuyến đường lái xe để lên kế hoạch gặp khách hàng.",
 			Highlights:     "地点查询、距离与路线",
 			HighlightsZHTW: "地點查詢、距離與路線",
 			HighlightsEN:   "Place search, distances & routes",
 			HighlightsJA:   "地点検索・距離・ルート",
 			HighlightsAR:   "البحث عن المواقع والمسافات والمسارات",
+			HighlightsVI:   "Tìm địa điểm, tra cứu khoảng cách và tuyến đường",
 		},
 	},
 }
@@ -618,7 +720,7 @@ func init() {
 	}
 	for kind, items := range cards {
 		for key, item := range items {
-			if cardCopy[kind] == nil || cardCopy[kind][key] != nil || item == nil || item.SummaryZH == "" || item.SummaryZHTW == "" || item.SummaryEN == "" || item.SummaryJA == "" || item.SummaryAR == "" || item.Highlights == "" || item.HighlightsZHTW == "" || item.HighlightsEN == "" || item.HighlightsJA == "" || item.HighlightsAR == "" {
+			if cardCopy[kind] == nil || cardCopy[kind][key] != nil || item == nil || slices.Contains(item.localizedFields(), "") {
 				panic("invalid CLI card: " + kind + "/" + key)
 			}
 			cardCopy[kind][key] = item
@@ -637,7 +739,7 @@ func MatchingCardKeys(kind, query string) []string {
 	}
 	term := strings.ToLower(query)
 	for key, c := range cardCopy[kind] {
-		if strings.Contains(strings.ToLower(c.SummaryZH+" "+c.SummaryZHTW+" "+c.SummaryEN+" "+c.SummaryJA+" "+c.SummaryAR+" "+c.Highlights+" "+c.HighlightsZHTW+" "+c.HighlightsEN+" "+c.HighlightsJA+" "+c.HighlightsAR), term) {
+		if strings.Contains(strings.ToLower(strings.Join(c.localizedFields(), " ")), term) {
 			keys = append(keys, key)
 		}
 	}
