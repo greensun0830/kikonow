@@ -1,12 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
+import { basename } from 'node:path';
 import {Window} from 'happy-dom';
 import {parse,compileScript} from '@vue/compiler-sfc';
 import esbuild from 'esbuild';
 const window=new Window({url:'http://127.0.0.1:5173/'});
 for(const name of ['window','document','navigator','HTMLElement','Element','SVGElement','Node','Text','Comment','Image','InputEvent','MouseEvent','KeyboardEvent','HTMLInputElement','Document','MutationObserver','ResizeObserver','getComputedStyle','requestAnimationFrame','cancelAnimationFrame'])if(name==='window')globalThis.window=window;else if(window[name]!==undefined)Object.defineProperty(globalThis,name,{configurable:true,writable:true,value:typeof window[name]==='function'&&['getComputedStyle','requestAnimationFrame','cancelAnimationFrame'].includes(name)?window[name].bind(window):window[name]});
-const built=await esbuild.build({stdin:{contents:"export {default as View} from './src/direction2/components/workforce/WorkforceSharingRules.vue';export {createApp,h,ref,nextTick} from 'vue';export {NDialogProvider} from 'naive-ui';",resolveDir:process.cwd(),loader:'ts'},bundle:true,write:false,format:'esm',platform:'node',define:{'import.meta.env.VITE_PLATFORM_REAL':'true','import.meta.env.DEV':'false'},plugins:[{name:'vue',setup(build){build.onLoad({filter:/\.vue$/},async({path})=>{if(path.endsWith('/WorkforceSharingPicker.vue'))return {contents:"import {defineComponent,h} from 'vue';export default defineComponent({props:['kind','disabled'],emits:['pick'],setup:(p,{emit})=>()=>h('button',{disabled:p.disabled,onClick:()=>emit('pick',{selectable:true,ref:{kind:p.kind==='groups'?'group':'user',provider:p.kind==='groups'?'feishu':'web',workspace_id:'w',agent_id:'a',external_id:p.kind==='groups'?'g':'u',binding_id:'b',identity_epoch:2,identity_namespace:'chat_id'}})},'选入'+p.kind)})",loader:'ts'};const {descriptor}=parse(await fs.readFile(path,'utf8'));return {contents:compileScript(descriptor,{id:path,inlineTemplate:true}).content,loader:'ts'}})}}]});
+const built=await esbuild.build({stdin:{contents:"export {default as View} from './src/direction2/components/workforce/WorkforceSharingRules.vue';export {createApp,h,ref,nextTick} from 'vue';export {NDialogProvider} from 'naive-ui';",resolveDir:process.cwd(),loader:'ts'},bundle:true,write:false,format:'esm',platform:'node',define:{'import.meta.env.VITE_PLATFORM_REAL':'true','import.meta.env.DEV':'false'},plugins:[{name:'vue',setup(build){build.onLoad({filter:/\.vue$/},async({path})=>{if(basename(path) === 'WorkforceSharingPicker.vue')return {contents:"import {defineComponent,h} from 'vue';export default defineComponent({props:['kind','disabled'],emits:['pick'],setup:(p,{emit})=>()=>h('button',{disabled:p.disabled,onClick:()=>emit('pick',{selectable:true,ref:{kind:p.kind==='groups'?'group':'user',provider:p.kind==='groups'?'feishu':'web',workspace_id:'w',agent_id:'a',external_id:p.kind==='groups'?'g':'u',binding_id:'b',identity_epoch:2,identity_namespace:'chat_id'}})},'选入'+p.kind)})",loader:'ts'};const {descriptor}=parse(await fs.readFile(path,'utf8'));return {contents:compileScript(descriptor,{id:path,inlineTemplate:true}).content,loader:'ts'}})}}]});
 const {View,createApp,h,ref,nextTick,NDialogProvider}=await import(`data:text/javascript;base64,${Buffer.from(built.outputFiles[0].text).toString('base64')}`);
 const pause=async()=>{await new Promise(r=>setTimeout(r,40));await nextTick()};
 const group={kind:'group',provider:'feishu',workspace_id:'w',agent_id:'a',external_id:'g',binding_id:'b',identity_epoch:2,identity_namespace:'chat_id'};
@@ -27,3 +28,41 @@ test('Original preview late response cannot survive draft edits or workspace swi
 function searchInput(value){const el=document.querySelector('input[placeholder="搜索共享规则名称"]');el.value=value;el.dispatchEvent(new window.Event('input',{bubbles:true}))}
 test('Original sharing name search and clear use read-only query and reset page',async()=>{const m=await mount(url=>url.includes('/sharing-policies?')?Response.json({items:[policy],total:41}):undefined);try{const page2=[...document.querySelectorAll('.n-pagination-item')].find(n=>n.textContent.trim()==='2');assert.ok(page2);page2.click();await pause();assert.ok(m.calls.some(c=>c.url.includes('page=2')));searchInput('  客服共享  ');await pause();button('搜索').click();await pause();const query=new URL(m.calls.filter(c=>c.url.includes('/sharing-policies?')).at(-1).url,'http://local');assert.equal(query.searchParams.get('q'),'客服共享');assert.equal(query.searchParams.get('page'),'1');button('清空搜索').click();await pause();const cleared=new URL(m.calls.filter(c=>c.url.includes('/sharing-policies?')).at(-1).url,'http://local');assert.equal(cleared.searchParams.get('q'),'');assert.equal(cleared.searchParams.get('page'),'1');assert.equal(m.calls.filter(c=>['PUT','DELETE'].includes(c.init.method)||c.init.method==='POST'&&!c.url.endsWith('/resolve')).length,0)}finally{await m.cleanup()}});
 test('Original sharing drops late search results and retains uncertain-write lock while searching',async()=>{let finish;const m=await mount((url,init)=>init.method==='PUT'?Response.json({error:{message:'结果未知'}},{status:503}):url.includes('q=old')?new Promise(r=>finish=r):url.includes('q=new')?Response.json({items:[],total:0}):undefined);try{button('编辑').click();await pause();input('改名');await pause();button('保存共享规则').click();await pause();assert.equal(button('保存共享规则').disabled,true);searchInput('old');await pause();button('搜索').click();await pause();searchInput('new');await pause();button('搜索').click();await pause();finish(Response.json({items:[policy],total:1}));await pause();assert.equal(document.querySelector('.sharing-rule-card'),null);assert.match(document.body.textContent,/没有匹配名称/);assert.equal(button('保存共享规则').disabled,true);assert.equal(m.calls.filter(c=>c.init.method==='PUT').length,1)}finally{await m.cleanup()}});
+
+test('Uncertain sharing save keeps the modal draft locked through failed reconciliation', async () => {
+  let reads = 0;
+  const m = await mount((url, init) => {
+    if (init.method === 'PUT') return Response.json({ error: { message: 'timeout' } }, { status: 503 });
+    if (url.includes('/sharing-policies?') && ++reads === 2) throw new Error('offline');
+  });
+  try {
+    button('编辑').click();
+    await pause();
+    input('保留草稿');
+    await pause();
+    button('保存共享规则').click();
+    await pause();
+
+    for (const attempt of [1, 2]) {
+      const reload = button('重新读取并核对策略');
+      assert.ok(reload?.closest('.n-modal'), 'the retry action must be reachable inside the modal');
+      reload.click();
+      await pause();
+      button('放弃修改').click();
+      await pause();
+      assert.equal(reads, attempt + 1);
+      if (attempt === 1) {
+        assert.match(document.body.textContent, /offline/);
+        assert.equal(document.querySelector('input[placeholder="例如：研发排查按需读取客服群历史"]').value, '保留草稿');
+        assert.equal(button('保存共享规则').disabled, true);
+        assert.equal(button('+ 新建共享规则').disabled, true);
+      }
+    }
+
+    assert.equal(button('重新读取并核对策略'), undefined);
+    assert.equal(button('+ 新建共享规则').disabled, false);
+    assert.equal(m.calls.filter(c => c.init.method === 'PUT').length, 1);
+  } finally {
+    await m.cleanup();
+  }
+});

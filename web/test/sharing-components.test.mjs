@@ -1,12 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
+import { basename } from 'node:path';
 import {Window} from 'happy-dom';
 import {parse,compileScript} from '@vue/compiler-sfc';
 import esbuild from 'esbuild';
 const window=new Window({url:'http://127.0.0.1:5173/'});
 for(const name of ['window','document','navigator','HTMLElement','Element','SVGElement','Node','Text','Comment','Image','InputEvent','MouseEvent','KeyboardEvent','HTMLInputElement','Document','MutationObserver','ResizeObserver','getComputedStyle','requestAnimationFrame','cancelAnimationFrame'])if(name==='window')globalThis.window=window;else if(window[name]!==undefined)Object.defineProperty(globalThis,name,{configurable:true,writable:true,value:typeof window[name]==='function'&&['getComputedStyle','requestAnimationFrame','cancelAnimationFrame'].includes(name)?window[name].bind(window):window[name]});
-const built=await esbuild.build({stdin:{contents:"export {default as View} from './src/direction2/views/PlatformSharingPanel.vue';export {createApp,h,ref,nextTick} from 'vue';export {NDialogProvider} from 'naive-ui';",resolveDir:process.cwd(),loader:'ts'},bundle:true,write:false,format:'esm',platform:'node',define:{'import.meta.env.VITE_PLATFORM_REAL':'true','import.meta.env.DEV':'false'},plugins:[{name:'vue',setup(build){build.onLoad({filter:/\.vue$/},async({path})=>{if(path.endsWith('/PlatformIdentityPicker.vue'))return {contents:"import {defineComponent,h} from 'vue';export default defineComponent({props:['kind','disabled'],emits:['pick'],setup:(p,{emit})=>()=>h('button',{disabled:p.disabled,onClick:()=>emit('pick',{selectable:true,ref:{kind:p.kind==='groups'?'group':'user',provider:p.kind==='groups'?'feishu':'web',workspace_id:'w',agent_id:'a',external_id:p.kind==='groups'?'g':'u',binding_id:'b',identity_epoch:2,identity_namespace:'chat_id'}})},'选入'+p.kind)})",loader:'ts'};const {descriptor}=parse(await fs.readFile(path,'utf8'));return {contents:compileScript(descriptor,{id:path,inlineTemplate:true}).content,loader:'ts'}})}}]});
+const built=await esbuild.build({stdin:{contents:"export {default as View} from './src/direction2/views/PlatformSharingPanel.vue';export {createApp,h,ref,nextTick} from 'vue';export {NDialogProvider} from 'naive-ui';",resolveDir:process.cwd(),loader:'ts'},bundle:true,write:false,format:'esm',platform:'node',define:{'import.meta.env.VITE_PLATFORM_REAL':'true','import.meta.env.DEV':'false'},plugins:[{name:'vue',setup(build){build.onLoad({filter:/\.vue$/},async({path})=>{if(basename(path) === 'PlatformIdentityPicker.vue')return {contents:"import {defineComponent,h} from 'vue';export default defineComponent({props:['kind','disabled'],emits:['pick'],setup:(p,{emit})=>()=>h('button',{disabled:p.disabled,onClick:()=>emit('pick',{selectable:true,ref:{kind:p.kind==='groups'?'group':'user',provider:p.kind==='groups'?'feishu':'web',workspace_id:'w',agent_id:'a',external_id:p.kind==='groups'?'g':'u',binding_id:'b',identity_epoch:2,identity_namespace:'chat_id'}})},'选入'+p.kind)})",loader:'ts'};const {descriptor}=parse(await fs.readFile(path,'utf8'));return {contents:compileScript(descriptor,{id:path,inlineTemplate:true}).content,loader:'ts'}})}}]});
 const {View,createApp,h,ref,nextTick,NDialogProvider}=await import(`data:text/javascript;base64,${Buffer.from(built.outputFiles[0].text).toString('base64')}`);
 const pause=async()=>{await new Promise(r=>setTimeout(r,40));await nextTick()};
 const group={kind:'group',provider:'feishu',workspace_id:'w',agent_id:'a',external_id:'g',binding_id:'b',identity_epoch:2,identity_namespace:'chat_id'};
@@ -25,3 +26,46 @@ test('Sharing refuses directed targets becoming mutual authorization',async()=>{
 test('Sharing mutual offers groups only and requires two groups',async()=>{const m=await mount();try{button('新增策略').click();await pause();await choose(0,'项目组 · 所选群两两双向');assert.equal(button('选入people'),undefined);button('选入groups').click();await pause();input('项目群策略');await pause();assert.equal(button('保存策略').disabled,true);assert.equal(m.calls.filter(c=>c.init.method==='POST'&&c.url.endsWith('/sharing-policies')).length,0)}finally{await m.cleanup()}});
 test('Sharing explicit delete retains version and confirmation',async()=>{const m=await mount((url,init)=>init.method==='DELETE'?new Response(null,{status:204}):undefined);try{button('删除策略').click();await pause();assert.equal(m.calls.filter(c=>c.init.method==='DELETE').length,0);[...document.querySelectorAll('.n-dialog button')].find(b=>b.textContent.trim()==='删除策略').click();await pause();assert.ok(m.calls.find(c=>c.init.method==='DELETE').url.endsWith('/p?version=3'));assert.match(document.body.textContent,/策略已删除/)}finally{await m.cleanup()}});
 test('Sharing stale delete confirmation cannot target a newer workspace',async()=>{const m=await mount();try{button('删除策略').click();await pause();m.workspace.value='other';await pause();[...document.querySelectorAll('.n-dialog button')].find(b=>b.textContent.trim()==='删除策略').click();await pause();assert.equal(m.calls.filter(c=>c.init.method==='DELETE').length,0)}finally{await m.cleanup()}});
+
+test('An uncertain create stays locked if the explicit policy refresh fails', async () => {
+  let reads = 0;
+  const m = await mount((url, init) => {
+    if (init.method === 'POST' && url.endsWith('/sharing-policies')) throw new Error('timeout');
+    if (url.includes('/sharing-policies?') && ++reads === 2) {
+      return Response.json({ error: { message: 'offline' } }, { status: 503 });
+    }
+  });
+  try {
+    button('新增策略').click();
+    await pause();
+    input('保留草稿');
+    await pause();
+    button('选入groups').click();
+    await pause();
+    await choose(1, '添加目标群或指定人');
+    button('选入people').click();
+    await pause();
+    button('保存策略').click();
+    await pause();
+
+    for (const attempt of [1, 2]) {
+      button('重新读取并核对策略').click();
+      await pause();
+      button('放弃修改').click();
+      await pause();
+      assert.equal(reads, attempt + 1);
+      if (attempt === 1) {
+        assert.match(document.body.textContent, /offline/);
+        assert.equal(button('新增策略').disabled, true);
+        assert.equal(button('保存策略').disabled, true);
+        assert.equal(document.querySelector('input[placeholder="策略名称"]').value, '保留草稿');
+      }
+    }
+
+    assert.equal(button('重新读取并核对策略'), undefined);
+    assert.equal(button('新增策略').disabled, false);
+    assert.equal(m.calls.filter(c => c.init.method === 'POST' && c.url.endsWith('/sharing-policies')).length, 1);
+  } finally {
+    await m.cleanup();
+  }
+});
