@@ -147,7 +147,8 @@ test('Group settings appear once after saving a binding for the selected channel
 test('Bound channel sections follow the requested order when optional modules are present', async () => {
   const sections = {
     status: '.channel-lifecycle-bar',
-    directory: '.ch-form-sections .field-note',
+    directory: '.ch-form-sections > .ch-section > .field-note',
+    permissions: '.wecom-health',
     notice: '.ch-notice',
     group: 'h4.cs-title',
     whitelist: '[aria-label="渠道使用范围提示"]',
@@ -156,7 +157,7 @@ test('Bound channel sections follow the requested order when optional modules ar
   const order = {
     feishu: ['status', 'directory', 'group', 'whitelist', 'authorization'],
     dingtalk: ['status', 'directory', 'notice', 'group', 'whitelist'],
-    wecom: ['status', 'notice', 'group', 'whitelist'],
+    wecom: ['status', 'permissions', 'notice', 'group', 'whitelist'],
   };
   const channels = Object.keys(order).map(platform => {
     const channel = binding(platform);
@@ -315,7 +316,24 @@ test('Interrupted Feishu registration has an explicit restart after checking the
   }
 });
 
-test('Saved configuration is not a connected or permission-ready claim for any provider',async()=>{for(const platform of ['feishu','wecom','dingtalk']){const m=await mount({platform,channels:[binding(platform)]});try{const tags=[...document.querySelectorAll('.n-tag')].map(n=>n.textContent.trim());assert.ok(tags.includes('等待长连接认证'),platform);assert.equal(tags.includes('权限未就绪'),platform==='feishu');assert.equal(tags.includes('联系人搜索未检测'),platform==='wecom');assert.equal(tags.includes('已连接'),false);assert.equal(tags.includes('权限就绪'),false);assert.equal(m.calls.length,0)}finally{await m.cleanup()}}});
+const contactStatus = () => [...document.querySelectorAll('.wecom-health-row')]
+  .find(row => row.querySelector('span')?.textContent.trim() === '联系人搜索')
+  ?.querySelector('.n-tag')?.textContent.trim();
+
+test('Saved configuration is not a connected or permission-ready claim for any provider', async () => {
+  for (const platform of ['feishu','wecom','dingtalk']) {
+    const m = await mount({platform, channels:[binding(platform)]});
+    try {
+      const tags = [...document.querySelectorAll('.n-tag')].map(n => n.textContent.trim());
+      assert.ok(tags.includes('等待长连接认证'), platform);
+      assert.equal(tags.includes('权限未就绪'), platform === 'feishu');
+      assert.equal(contactStatus(), platform === 'wecom' ? '未检测' : undefined);
+      assert.equal(tags.includes('已连接'), false);
+      assert.equal(tags.includes('权限就绪'), false);
+      assert.equal(m.calls.length, 0);
+    } finally { await m.cleanup(); }
+  }
+});
 
 test('WeCom format check and save use one action without claiming authentication',async()=>{
  const m=await mount({platform:'wecom',overrides:{testChannelConnection:async()=>({channelTestReceipt:'',credentialStatus:'format_only',latency:'0ms'})}});
@@ -481,24 +499,29 @@ test('Feishu permission readiness remains three-state',async()=>{
  }
 });
 
-test('Only the verified WeCom tab probes permission; old readiness is ignored',async()=>{
- const originalFetch=globalThis.fetch;
- const calls=[];
- globalThis.fetch=async (path, init)=>{
-  calls.push({path,method:init.method ?? 'GET',credentials:init.credentials});
-  return Response.json({status:'available',binding_id:'b',connection_generation:2,config_revision:5});
- };
- const m=await mount({platform:'wecom',channels:[{...binding('wecom'),connectionGeneration:2,configRevision:5,identityConfirmed:false,permissionReady:true}]});
- const labels=()=>[...document.querySelectorAll('.clb-left .n-tag')].map(n=>n.textContent.trim());
- try {
-  assert.ok(labels().includes('联系人搜索未检测'));
-  assert.equal(calls.length,0);
-  m.state.employee.channels[0].identityConfirmed=true;
-  await pause();
-  assert.deepEqual(calls,[{path:'/api/v1/workspaces/w/agents/e/channels/wecom/contacts/permission',method:'GET',credentials:'include'}]);
-  assert.ok(labels().includes('联系人搜索可用'));
-  for(const label of ['权限就绪','权限未就绪','权限未确认']) assert.equal(labels().includes(label),false);
- } finally { await m.cleanup(); globalThis.fetch=originalFetch; }
+test('Only the verified WeCom tab probes permission; old readiness is ignored', async () => {
+  const originalFetch = globalThis.fetch;
+  const calls = [];
+  globalThis.fetch = async (path, init) => {
+    calls.push({path, method:init.method ?? 'GET', credentials:init.credentials});
+    return Response.json({binding_id:'b', connection_generation:2, config_revision:5, checking:false, results:{contacts:{status:'available'}}});
+  };
+  const channel = {...binding('wecom'), status:'connected', connectionState:'connected', connectionGeneration:2, configRevision:5, identityConfirmed:false, permissionReady:true};
+  const m = await mount({platform:'wecom', channels:[channel]});
+  try {
+    assert.equal(contactStatus(), '未检测');
+    assert.match(document.body.textContent, /请向机器人发送一条私聊/);
+    assert.equal(button('立即检测').disabled, true);
+    assert.equal(calls.length, 0);
+    m.state.employee.channels[0].identityConfirmed = true;
+    await pause();
+    assert.deepEqual(calls, [{path:'/api/v1/workspaces/w/agents/e/channels/wecom/permission-health', method:'GET', credentials:'include'}]);
+    assert.doesNotMatch(document.body.textContent, /请向机器人发送一条私聊/);
+    assert.equal(contactStatus(), '可用');
+    assert.equal(button('立即检测').disabled, false);
+    const labels = [...document.querySelectorAll('.clb-left .n-tag')].map(n => n.textContent.trim());
+    for (const label of ['权限就绪','权限未就绪','权限未确认']) assert.equal(labels.includes(label), false);
+  } finally { await m.cleanup(); globalThis.fetch = originalFetch; }
 });
 
 test('Feishu and DingTalk show directory availability from the current snapshot', async () => {
