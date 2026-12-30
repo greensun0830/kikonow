@@ -343,7 +343,7 @@ function restoreIntent() {
     runMatch();
     message.info(t('home.intent.restored'));
   } else if (intent.kind === 'hire') {
-    if (loadState.value.official === 'loading' || loadState.value.official === 'idle') return;
+    if (loadState.value.official !== 'ready') return;
     pendingIntent.value = undefined;
     const item = officialTemplates.value.find(entry =>
       (intent.templateId && entry.id === intent.templateId)
@@ -351,7 +351,7 @@ function restoreIntent() {
     );
     if (item?.template) {
       hire(item);
-    } else if (intent.templateId && loadState.value.official === 'ready' && officialTotal.value > officialTemplates.value.length) {
+    } else if (intent.templateId && officialTotal.value > officialTemplates.value.length) {
       closeDrawer();
       emit('openTemplate', { templateId: intent.templateId, official: true, action: 'create' });
     } else {
@@ -484,7 +484,7 @@ const channels = computed(() => [
             <h1>{{ headline }}</h1>
           </template>
 
-          <p v-if="landing && loadState.official === 'error'" class="state-line" role="status">
+          <p v-if="loadState.official === 'error'" class="state-line" role="status">
             {{ t('home.market.loadFailed') }}
             <button type="button" class="link-mint" @click="retryTemplates">{{ t('common.action.retry') }}</button>
           </p>
