@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"log/slog"
 	"math/big"
 	"sort"
 	"strings"
@@ -53,6 +54,7 @@ type WecomContactsService struct {
 	Provider         WecomContactProvider
 	permissionCache  wecomContactPermissionCache
 	PermissionHealth WecomPermissionHealthStore
+	Logger           *slog.Logger
 }
 
 func (s *WecomContactsService) binding(ctx context.Context, w, actor, a string) (ChannelBinding, error) {

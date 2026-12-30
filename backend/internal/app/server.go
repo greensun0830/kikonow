@@ -151,7 +151,7 @@ func Run(stderr io.Writer, version string) (exitCode int) {
 	channelStore := repository.NewChannelStore(db)
 	channels := &service.ChannelService{Store: channelStore, Secret: []byte(secret), CredentialProbe: &channelprobe.Client{}}
 	wecomPermissionStore := &repository.WecomPermissionHealthStore{DB: db}
-	wecomContacts := &service.WecomContactsService{PermissionHealth: wecomPermissionStore, Channels: channels, Store: &repository.WecomContactStore{DB: db}, Provider: &wecomcontacts.Client{}}
+	wecomContacts := &service.WecomContactsService{Logger: log, PermissionHealth: wecomPermissionStore, Channels: channels, Store: &repository.WecomContactStore{DB: db}, Provider: &wecomcontacts.Client{}}
 	feishuSetup := &service.FeishuSetupService{Store: &repository.FeishuSetupStore{DB: db}, Channels: channels, Provider: &feishusetup.Client{}}
 	dingtalkSetup := &service.DingTalkSetupService{
 		Store: &repository.DingTalkSetupStore{DB: db}, Channels: channels, Provider: &dingtalksetup.Client{},
