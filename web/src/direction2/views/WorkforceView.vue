@@ -229,7 +229,8 @@ function normalizeEmp(emp: DigitalEmployee): DigitalEmployee {
 function syncServerFieldIntoSnapshot<K extends keyof DigitalEmployee>(
   empId: string,
   savedRaw: DigitalEmployee,
-  fields: K[]
+  fields: K[],
+  preserveDraft: readonly (keyof DigitalEmployee)[] = []
 ) {
   const saved = normalizeEmp(JSON.parse(JSON.stringify(savedRaw)) as DigitalEmployee);
   const editsAgent = fields.some(field => ['name','role','avatar','prompt','modelId','executionEngine'].includes(field)) || (fields.length === 1 && fields[0] === 'status');
@@ -246,6 +247,7 @@ function syncServerFieldIntoSnapshot<K extends keyof DigitalEmployee>(
   }
   if (currentEditingEmp.value?.id === empId) {
     for (const f of syncKeys) {
+      if (preserveDraft.includes(f)) continue;
       (currentEditingEmp.value as unknown as Record<string, unknown>)[f as string] = structuredClone(saved[f]);
     }
     try {
@@ -381,11 +383,15 @@ async function patchBasicsSection<K extends keyof DigitalEmployee>(
   const draft = currentEditingEmp.value;
   if (!draft || savingBasicsSection.value) return false;
   const w=activeWorkspaceId.value,seq=detailSequence;
+  // Compare the editable scalar fields before trimming or server normalization.
+  const submitted = { ...draft };
   savingBasicsSection.value = section;
   try {
     const saved = await workforceApi.updateEmployeeBasics(draft.id, payload, draft.version);
     if(w!==activeWorkspaceId.value||seq!==detailSequence||currentEditingEmp.value?.id!==draft.id)return true;
-    syncServerFieldIntoSnapshot(draft.id, saved, fields);
+    const edited = fields.filter(field => draft[field] !== submitted[field] ||
+      (field === 'modelName' && draft.modelId !== submitted.modelId));
+    syncServerFieldIntoSnapshot(draft.id, saved, fields, edited);
     message.success(successText);
     return true;
   } catch (err) {
