@@ -193,6 +193,11 @@ func TestSharedHistoryRuntimeLineageAndFrozenGrants(t *testing.T) {
 }
 
 func TestSharedHistoryWebTextPaginationAndMemberRevocation(t *testing.T) {
+	t.Run("custom", func(t *testing.T) { webHistoryPagination(t, true) })
+	t.Run("public", func(t *testing.T) { webHistoryPagination(t, false) })
+}
+
+func webHistoryPagination(t *testing.T, custom bool) {
 	db, m, store, w, actor, agent, group := webMessageFixture(t)
 	ctx := context.Background()
 	for i, text := range []string{"web source one", "web source two"} {
@@ -203,11 +208,16 @@ func TestSharedHistoryWebTextPaginationAndMemberRevocation(t *testing.T) {
 	// Use the same historical time reference for the messages and the query range.
 	messageTime := time.Date(2020, 1, 1, 12, 0, 0, 0, time.UTC)
 	reviewExec(t, db, `UPDATE manager_web_group_messages SET created_at=$2 WHERE group_id=$1`, group, messageTime)
-	source := service.SelectionRef{Kind: "group", Provider: "web", WorkspaceID: w, AgentID: agent, ID: group, Namespace: "web_group_id", ExternalID: group, GroupEpoch: 1, AgentEpoch: 1}
-	target := service.SelectionRef{Kind: "user", Provider: "web", WorkspaceID: w, AgentID: agent, ExternalID: actor}
-	sharing := &service.GroupSharingService{Store: &GroupSharingStore{DB: db}}
-	if _, e := sharing.Save(ctx, w, actor, agent, "", service.GroupSharingPut{Name: "Web source to person", Mode: "directed", Enabled: true, Sources: []service.SelectionRef{source}, Targets: []service.SelectionRef{target}}); e != nil {
-		t.Fatal(e)
+	if custom {
+		source := service.SelectionRef{Kind: "group", Provider: "web", WorkspaceID: w, AgentID: agent, ID: group, Namespace: "web_group_id", ExternalID: group, GroupEpoch: 1, AgentEpoch: 1}
+		target := service.SelectionRef{Kind: "user", Provider: "web", WorkspaceID: w, AgentID: agent, ExternalID: actor}
+		sharing := &service.GroupSharingService{Store: &GroupSharingStore{DB: db}}
+		if _, err := sharing.SetMode(ctx, w, actor, agent, service.GroupSharingMode{Mode: "custom", Version: 1}); err != nil {
+			t.Fatal(err)
+		}
+		if _, e := sharing.Save(ctx, w, actor, agent, "", service.GroupSharingPut{Name: "Web source to person", Mode: "directed", Enabled: true, Sources: []service.SelectionRef{source}, Targets: []service.SelectionRef{target}}); e != nil {
+			t.Fatal(e)
+		}
 	}
 	conv, e := m.CreateConversation(ctx, w, actor, manager.CreateConversation{AgentID: agent})
 	if e != nil {
@@ -233,6 +243,9 @@ func TestSharedHistoryWebTextPaginationAndMemberRevocation(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
+	if custom != (scope.PolicyID != "") {
+		t.Fatal("wrong Web grant", scope.PolicyID)
+	}
 	end := messageTime.Add(time.Minute).UnixMilli()
 	q, e := store.RequestSharedGroupHistory(ctx, scope, manager.SharedHistoryRequest{StartMS: end - 3600000, EndMS: end, Limit: 1})
 	if e != nil {
@@ -254,6 +267,11 @@ func TestSharedHistoryWebTextPaginationAndMemberRevocation(t *testing.T) {
 	if e != nil || len(last.Items) != 1 || last.Items[0].ID == page.Items[0].ID || last.HasMore {
 		t.Fatal(last, e)
 	}
+	reviewExec(t, db, `UPDATE platform_agents SET usage_config=jsonb_set(usage_config,'{access,deny}',
+ (usage_config#>'{access,deny}') || jsonb_build_array(jsonb_build_object('channel','web','kind','group','id',$2::text))) WHERE id=$1`, agent, group)
+	_, e = store.ReadSharedGroupHistory(ctx, q.ID, *task.InitialInputID)
+	assertHistoryForbidden(t, "shared_history_execution_unavailable", e)
+	reviewExec(t, db, `UPDATE platform_agents SET usage_config=jsonb_set(usage_config,'{access,deny}',(usage_config#>'{access,deny}') - (-1)) WHERE id=$1`, agent)
 	reviewExec(t, db, `UPDATE platform_web_group_agents SET status='removed',admission_epoch=admission_epoch+1 WHERE group_id=$1 AND agent_id=$2`, group, agent)
 	if _, e = store.ReadSharedGroupHistory(ctx, q.ID, *task.InitialInputID); e == nil {
 		t.Fatal("cached page survived source employee removal")
@@ -291,5 +309,103 @@ func TestSharedHistorySelfGrantWithoutPolicy(t *testing.T) {
 				t.Fatal("revoked own-group still readable")
 			}
 		})
+	}
+}
+
+func TestPublicGroupHistoryDefaultAndRevocation(t *testing.T) {
+	api, b, actor, refs := publicSharingFixture(t)
+	db := api.Store.(*GroupSharingStore).DB
+	store := &managerrepo.Store{DB: db}
+	ctx := context.Background()
+	page, err := api.List(ctx, b.WorkspaceID, actor, b.AgentID, "", 1, 20)
+	if err != nil || page.Sharing.Mode != "public" || page.Sharing.Version != 1 {
+		t.Fatal(page, err)
+	}
+	reviewExec(t, db, `UPDATE platform_channel_bindings SET access='{"mode":"all"}' WHERE id=$1`, b.ID)
+	reviewExec(t, db, `INSERT INTO platform_channel_observed_chats(binding_id,identity_epoch,external_tenant_id,external_chat_id)
+ SELECT $1::uuid,$2::bigint,$3,'extra-'||n FROM generate_series(1,101) n UNION ALL SELECT $1,$2,$3,'oc_b'`, b.ID, b.IdentityEpoch, b.TenantID)
+	run, input := sharingConversationRun(t, db, b, refs[0], "chat")
+	list, err := store.ListSharedHistoryContexts(ctx, run)
+	if err != nil || len(list) != 104 {
+		t.Fatal(len(list), err)
+	}
+	grant, err := store.ChannelCLIHistory(ctx, run, "feishu", b.ID, refs[1].ExternalID)
+	if err != nil || grant == "" {
+		t.Fatal(grant, err)
+	}
+	if err = store.ChannelCLIHistoryEvidence(ctx, run, "feishu", b.ID, refs[1].ExternalID, grant, []string{"om_public"}); err != nil {
+		t.Fatal(err)
+	}
+	scope, err := store.SharedHistoryGrant(ctx, run, grant)
+	if err != nil || scope.PolicyID != "" || scope.PolicyVersion != 1 || scope.EdgeOrdinal != -2 {
+		t.Fatal(scope, err)
+	}
+	end := time.Now().Add(-time.Second).UnixMilli()
+	q, err := store.RequestSharedGroupHistory(ctx, scope, manager.SharedHistoryRequest{StartMS: end - 1000, EndMS: end, Limit: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	reviewExec(t, db, `UPDATE manager_group_history_queries SET status='completed',snapshot='{"items":[]}' WHERE id=$1`, q.ID)
+	if _, err = store.ReadSharedGroupHistory(ctx, q.ID, input); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = api.SetMode(ctx, b.WorkspaceID, actor, b.AgentID, service.GroupSharingMode{Mode: "isolated", Version: 1}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = store.ReadSharedGroupHistory(ctx, q.ID, input); err == nil {
+		t.Fatal("revoked cached page")
+	}
+	if _, _, err = store.ChannelCLIHistoryResource(ctx, run, "feishu", b.ID, "om_public"); err == nil {
+		t.Fatal("revoked attachment")
+	}
+	if list, err = store.ListSharedHistoryContexts(ctx, run); err != nil || len(list) != 1 {
+		t.Fatal(list, err)
+	}
+	if _, err = api.SetMode(ctx, b.WorkspaceID, actor, b.AgentID, service.GroupSharingMode{Mode: "public", Version: 2}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = store.SharedHistoryGrant(ctx, run, grant); err == nil {
+		t.Fatal("old grant revived")
+	}
+}
+
+func TestPublicGroupHistoryAcrossChannelsAndPrivateChats(t *testing.T) {
+	db, contacts, b, actor := wecomContactFixture(t)
+	ctx := context.Background()
+	f, err := contacts.Channels.Get(ctx, b.WorkspaceID, actor, b.AgentID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := &managerrepo.Store{DB: db}
+	for _, binding := range []service.ChannelBinding{f, b} {
+		reviewExec(t, db, `UPDATE platform_channel_bindings SET access='{"mode":"all"}' WHERE id=$1`, binding.ID)
+		reviewExec(t, db, `INSERT INTO platform_channel_observed_chats(binding_id,identity_epoch,external_tenant_id,external_chat_id) VALUES($1,$2,$3,$4)`, binding.ID, binding.IdentityEpoch, binding.TenantID, binding.Provider+"-group")
+	}
+	for _, binding := range []service.ChannelBinding{f, b} {
+		for _, direct := range []bool{false, true} {
+			chat := binding.Provider + "-group"
+			if direct {
+				chat = binding.Provider + "-dm"
+			}
+			run, input := sharingConversationRun(t, db, binding, service.SelectionRef{ExternalID: chat}, "chat")
+			reviewExec(t, db, `UPDATE manager_channel_principals SET provider=$2 WHERE id=(SELECT channel_principal_id FROM manager_inputs WHERE id=$1)`, input, binding.Provider)
+			if direct {
+				reviewExec(t, db, `UPDATE manager_conversations SET channel_chat_type='direct' WHERE id=(SELECT conversation_id FROM manager_sessions WHERE id=$1)`, run.SessionID)
+			}
+			for _, source := range []service.ChannelBinding{f, b} {
+				grant, e := store.ChannelCLIHistory(ctx, run, source.Provider, source.ID, source.Provider+"-group")
+				if e != nil || grant == "" {
+					t.Fatal(chat, source.Provider, e)
+				}
+				if _, e = store.ChannelCLIHistory(ctx, run, source.Provider, source.ID, "other-dm"); e == nil {
+					t.Fatal("unrelated DM readable")
+				}
+				if !direct || source.ID != binding.ID {
+					if _, e = store.ChannelCLIHistory(ctx, run, source.Provider, source.ID, source.Provider+"-dm"); e == nil {
+						t.Fatal("DM shared as group")
+					}
+				}
+			}
+		}
 	}
 }
