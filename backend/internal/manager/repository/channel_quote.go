@@ -34,21 +34,28 @@ func validateChannelQuote(v service.ChannelInbound, provider string) (*service.C
 	default:
 		return invalid()
 	}
+	if !validQuoteAttachments(q.Attachments, v.Media) {
+		return invalid()
+	}
+	q.Text = strings.TrimSpace(redactTaskDetailBearer(q.Text))
+	return &q, nil
+}
+
+func validQuoteAttachments(attachments []service.QuoteAttachment, media []service.MediaReference) bool {
 	seen := map[int]bool{}
-	for _, a := range q.Attachments {
+	for _, a := range attachments {
 		if (a.Kind != "image" && a.Kind != "file") || len(a.Name) > 240 || strings.ContainsAny(a.Name, "/\\\r\n\x00") || a.Name == "." || a.Name == ".." {
-			return invalid()
+			return false
 		}
 		if a.Ordinal != nil {
 			i := *a.Ordinal
-			if i < 0 || i >= len(v.Media) || seen[i] || v.Media[i].Kind != a.Kind || v.Media[i].Name != a.Name {
-				return invalid()
+			if i < 0 || i >= len(media) || seen[i] || media[i].Kind != a.Kind || media[i].Name != a.Name {
+				return false
 			}
 			seen[i] = true
 		}
 	}
-	q.Text = strings.TrimSpace(redactTaskDetailBearer(q.Text))
-	return &q, nil
+	return true
 }
 
 func channelQuoteText(q *service.ChannelQuote, provider, inbox string) string {
