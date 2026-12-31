@@ -49,6 +49,14 @@ type wecomHistoryPage struct {
 	HasMore  *bool                `json:"has_more"`
 	Cursor   string               `json:"next_cursor"`
 }
+
+func (page wecomHistoryPage) valid(previousCount int, seen map[string]bool) bool {
+	if page.HasMore == nil || page.Messages == nil || previousCount+len(page.Messages) > 10000 || len(page.Cursor) > 8192 {
+		return false
+	}
+	return !*page.HasMore || (page.Cursor != "" && !seen[page.Cursor])
+}
+
 type wecomHistoryHTTP struct {
 	client *http.Client
 	origin string
@@ -300,7 +308,7 @@ func fetchWecomHistoryWithHTTP(ctx context.Context, b Binding, j channelhistory.
 			}
 			return empty, err
 		}
-		if page.HasMore == nil || page.Messages == nil || len(descending)+len(page.Messages) > 10000 || (*page.HasMore && (page.Cursor == "" || seen[page.Cursor])) || len(page.Cursor) > 8192 {
+		if !page.valid(len(descending), seen) {
 			return empty, wecomHistoryError{code: "wecom_history_invalid_page", step: "validate_history"}
 		}
 		// Provider pages are ascending; reverse each page before appending older pages.
