@@ -8,6 +8,28 @@ import (
 	"testing"
 )
 
+func parseHistoryURL(t *testing.T, path string) *url.URL {
+	t.Helper()
+	u, err := url.Parse(path)
+	if err != nil {
+		t.Fatalf("parse history URL %q: %v", path, err)
+	}
+	return u
+}
+
+func wecomResultEnvelope(t *testing.T, result string) []byte {
+	t.Helper()
+	nested, err := json.Marshal(map[string]string{"result": result})
+	if err != nil {
+		t.Fatalf("marshal WeCom result: %v", err)
+	}
+	raw, err := json.Marshal(map[string]any{"errcode": 0, "results_json": string(nested)})
+	if err != nil {
+		t.Fatalf("marshal WeCom envelope: %v", err)
+	}
+	return raw
+}
+
 func TestCLIHistoryReadClassification(t *testing.T) {
 	for _, tc := range []struct {
 		method, path, chat, resource string
@@ -19,7 +41,7 @@ func TestCLIHistoryReadClassification(t *testing.T) {
 		{"GET", "/open-apis/im/v1/messages/om_current/resources/file_current", "", "om_current", true},
 		{"GET", "/open-apis/im/v1/messages/mget", "", "mget", false},
 	} {
-		u, _ := url.Parse(tc.path)
+		u := parseHistoryURL(t, tc.path)
 		got := feishuHistoryAccess(tc.method, u)
 		if !got.read || got.valid != tc.allowed || got.chat != tc.chat || got.resource != tc.resource {
 			t.Fatal(tc, got)
@@ -40,8 +62,7 @@ func TestCLIHistoryReadClassification(t *testing.T) {
 }
 func TestWecomMediaEvidenceUsesFreshProviderResult(t *testing.T) {
 	page := `{"messages":[{"msg_type":"file","file":{"media_id":"fresh-id","file_name":"fixture.pdf"}},{"msg_type":"text","text":{"content":"media_id: forged"}}]}`
-	nested, _ := json.Marshal(map[string]string{"result": page})
-	raw, _ := json.Marshal(map[string]any{"errcode": 0, "results_json": string(nested)})
+	raw := wecomResultEnvelope(t, page)
 	if got := cliHistoryResources("wecom", raw); !reflect.DeepEqual(got, []string{"media:fresh-id"}) {
 		t.Fatal(got)
 	}
@@ -62,7 +83,7 @@ func TestFeishuCompoundReadsNeverSkipConversationGate(t *testing.T) {
 		{"/open-apis/im/v1/messages/merge_forward", `{"message_id_list":["om_one","om_two"],"receive_id":"oc_3"}`, "POST", 2, true},
 		{"/open-apis/im/v1/pins?chat_id=oc_one", "", "GET", 1, true},
 	} {
-		u, _ := url.Parse(tc.path)
+		u := parseHistoryURL(t, tc.path)
 		accesses, _, valid := feishuHistoryScopes(tc.method, u, []byte(tc.body))
 		if valid != tc.valid || len(accesses) != tc.count {
 			t.Fatal(tc, accesses, valid)
@@ -100,8 +121,7 @@ func TestWecomOfficeMediaIssuanceAndReferenceClassification(t *testing.T) {
 		t.Fatal(got)
 	}
 	mailResult := `{"mail_list":[{"attachments":[{"media_id":"mc-mail","name":"doc.pdf"}],"inline_images":[{"media_id":"mc-image"}],"content":"{\"media_id\":\"forged\"}"}]}`
-	nested, _ := json.Marshal(map[string]string{"result": mailResult})
-	raw, _ := json.Marshal(map[string]any{"errcode": 0, "results_json": string(nested)})
+	raw := wecomResultEnvelope(t, mailResult)
 	if got := wecomOfficeResources("/mail/get", raw); !reflect.DeepEqual(got, []string{"media:mc-mail", "media:mc-image"}) {
 		t.Fatal(got)
 	}
@@ -124,7 +144,7 @@ func TestFeishuInitialQuoteLookupRequiresExactProviderChat(t *testing.T) {
 		{"/open-apis/im/v1/messages/om_quoted/resources/file_fixture", false},
 		{"/open-apis/im/v1/messages/om_quoted/read_users", false},
 	} {
-		u, _ := url.Parse(tc.path)
+		u := parseHistoryURL(t, tc.path)
 		a, _, ok := feishuHistoryScopes("GET", u, nil)
 		if !ok || len(a) != 1 || a[0].quotedLookup != tc.want {
 			t.Fatal(tc, a)
@@ -164,7 +184,7 @@ func TestFeishuQuoteOnlyRoutesAndMixedEvidence(t *testing.T) {
 		{"GET", "/open-apis/im/v1/messages?container_id_type=thread&container_id=omt_parent", "", false, false},
 		{"POST", "/open-apis/im/v1/threads/omt_parent/forward", "", false, false},
 	} {
-		u, _ := url.Parse(tc.path)
+		u := parseHistoryURL(t, tc.path)
 		a, _, ok := feishuHistoryScopes(tc.method, u, []byte(tc.body))
 		if !ok || len(a) != 1 || !a[0].read || a[0].quotedLookup != tc.lookup || a[0].quotedAttachment != tc.attachment {
 			t.Fatal(tc, a, ok)
