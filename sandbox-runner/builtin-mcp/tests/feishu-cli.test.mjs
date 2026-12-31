@@ -64,7 +64,14 @@ test('Feishu relay keeps the approved window and exact signed request', async (t
     createServer(async (request, response) => {
       const chunks = [];
       for await (const chunk of request) chunks.push(chunk);
-      await relayFeishuCLI(request, response, backend, 'trusted-window', Buffer.concat(chunks));
+      await relayFeishuCLI(
+        request,
+        response,
+        backend,
+        'trusted-window',
+        Buffer.concat(chunks),
+        () => true,
+      );
     }),
   );
   const res = await fetch(relay + '/open-apis/docs_ai/v1/documents?x=%2b&y=%2F', {
@@ -86,4 +93,32 @@ test('Feishu relay keeps the approved window and exact signed request', async (t
   assert.equal(received.headers['x-lark-proxy-signature'], 'fixture-wire-signature');
   assert.equal(received.body, '{"title":"fixture"}');
   assert.deepEqual(await res.json(), { code: 0 });
+});
+
+test('Feishu relay drops the response if the approved window ends during the request', async (t) => {
+  let current = true;
+  const backend = await listen(
+    t,
+    createServer((_request, response) => {
+      current = false;
+      response.end('{"code":0}');
+    }),
+  );
+  const relay = await listen(
+    t,
+    createServer(async (request, response) => {
+      await relayFeishuCLI(
+        request,
+        response,
+        backend,
+        'trusted-window',
+        Buffer.alloc(0),
+        () => current,
+      );
+    }),
+  );
+  const res = await fetch(relay + '/open-apis/docs_ai/v1/documents');
+  assert.equal(current, false);
+  assert.equal(res.status, 403);
+  assert.equal(await res.text(), '');
 });
