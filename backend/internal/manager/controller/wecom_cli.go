@@ -59,6 +59,51 @@ func (s *Server) wecomCLICredential(ctx context.Context, grant feishuCLIGrant) (
 	return credential, err == nil
 }
 
+func (s *Server) prepareWecomOfficeRequest(w http.ResponseWriter, r *http.Request, grant feishuCLIGrant, route string, body []byte) ([]byte, string, []string, bool) {
+	store, ok := s.Engines.(channelCLIHistoryStore)
+	if !ok {
+		feishuCLIError(w, 403, "WeCom authorization unavailable")
+		return nil, "", nil, false
+	}
+	normalized, fields, parsed := canonicalizeWecomPayload(body)
+	if !parsed && route != "/service/discovery" && route != "/remote_doc/get" && route != "/file/upload" && r.Header.Get("X-Long-Poll-TaskId") == "" {
+		feishuCLIError(w, 400, "Invalid WeCom business request envelope")
+		return nil, "", nil, false
+	}
+	var officeRefs []string
+	if parsed {
+		body = normalized
+		officeRefs = wecomOfficeMediaRefs(fields)
+	}
+	if route == "/media/download" && (!parsed || len(officeRefs) == 0) {
+		feishuCLIError(w, 403, "Media source not authorized. Re-query the permitted source.")
+		return nil, "", nil, false
+	}
+	for _, ref := range officeRefs {
+		if !s.wecomMediaAllowed(r.Context(), grant, ref) {
+			feishuCLIError(w, 403, "Media source not authorized. Re-query the permitted source.")
+			return nil, "", nil, false
+		}
+	}
+	officeSource := route
+	taskID := r.Header.Get("X-Long-Poll-TaskId")
+	if route == "/task/query" {
+		if taskID != "" || !parsed || json.Unmarshal(fields["taskid"], &taskID) != nil || taskID == "" {
+			feishuCLIError(w, 403, "Unknown provider task")
+			return nil, "", nil, false
+		}
+	}
+	if taskID != "" {
+		origin, e := store.ChannelCLIOfficeResource(r.Context(), grant.Identity, grant.Binding.ID, "poll:"+taskID)
+		if e != nil || route != "/task/query" && origin != route {
+			feishuCLIError(w, 403, "Provider task is not authorized")
+			return nil, "", nil, false
+		}
+		officeSource = origin
+	}
+	return body, officeSource, officeRefs, true
+}
+
 func (s *Server) wecomCLIRelay(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	raw, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
@@ -71,7 +116,8 @@ func (s *Server) wecomCLIRelay(w http.ResponseWriter, r *http.Request) {
 		feishuCLIError(w, http.StatusServiceUnavailable, "WeCom CLI authorization is unavailable")
 		return
 	}
-	credential, allowed := s.wecomCLICredential(r.Context(), grant)
+	ctx := r.Context()
+	credential, allowed := s.wecomCLICredential(ctx, grant)
 	if !allowed {
 		feishuCLIError(w, http.StatusForbidden, "The employee's WeCom binding or running turn is no longer authorized")
 		return
@@ -114,52 +160,17 @@ func (s *Server) wecomCLIRelay(w http.ResponseWriter, r *http.Request) {
 	officeSource := route
 	var officeRefs []string
 	if !a.read {
-		store, ok := s.Engines.(channelCLIHistoryStore)
+		body, officeSource, officeRefs, ok = s.prepareWecomOfficeRequest(w, r, grant, route, body)
 		if !ok {
-			feishuCLIError(w, 403, "WeCom authorization unavailable")
 			return
-		}
-		normalized, fields, parsed := canonicalizeWecomPayload(body)
-		if !parsed && route != "/service/discovery" && route != "/remote_doc/get" && route != "/file/upload" && r.Header.Get("X-Long-Poll-TaskId") == "" {
-			feishuCLIError(w, 400, "Invalid WeCom business request envelope")
-			return
-		}
-		if parsed {
-			body = normalized
-			officeRefs = wecomOfficeMediaRefs(fields)
-		}
-		if route == "/media/download" && (!parsed || len(officeRefs) == 0) {
-			feishuCLIError(w, 403, "Media source not authorized. Re-query the permitted source.")
-			return
-		}
-		for _, ref := range officeRefs {
-			if !s.wecomMediaAllowed(r.Context(), grant, ref) {
-				feishuCLIError(w, 403, "Media source not authorized. Re-query the permitted source.")
-				return
-			}
-		}
-		taskID := r.Header.Get("X-Long-Poll-TaskId")
-		if route == "/task/query" {
-			if taskID != "" || !parsed || json.Unmarshal(fields["taskid"], &taskID) != nil || taskID == "" {
-				feishuCLIError(w, 403, "Unknown provider task")
-				return
-			}
-		}
-		if taskID != "" {
-			origin, e := store.ChannelCLIOfficeResource(r.Context(), grant.Identity, grant.Binding.ID, "poll:"+taskID)
-			if e != nil || route != "/task/query" && origin != route {
-				feishuCLIError(w, 403, "Provider task is not authorized")
-				return
-			}
-			officeSource = origin
 		}
 	}
-	chat, query, allowed := s.authorizeCLIHistory(r.Context(), grant, "wecom", a)
+	chat, query, allowed := s.authorizeCLIHistory(ctx, grant, "wecom", a)
 	if !allowed {
 		feishuCLIError(w, 403, "Conversation history is not authorized")
 		return
 	}
-	token, err := integration.IssueWecomCLIToken(r.Context(), credential)
+	token, err := integration.IssueWecomCLIToken(ctx, credential)
 	if err != nil {
 		feishuCLIError(w, 502, "WeCom robot authorization failed")
 		return
@@ -170,16 +181,16 @@ func (s *Server) wecomCLIRelay(w http.ResponseWriter, r *http.Request) {
 			if wecomHistoryLongTask(result) {
 				return false
 			}
-			return s.recordCLIHistory(r.Context(), grant, "wecom", chat, query, result, route == "/chat/messages/list")
+			return s.recordCLIHistory(ctx, grant, "wecom", chat, query, result, route == "/chat/messages/list")
 		}
 	} else {
 		check = func(result []byte) bool {
 			for _, ref := range officeRefs {
-				if !s.wecomMediaAllowed(r.Context(), grant, ref) {
+				if !s.wecomMediaAllowed(ctx, grant, ref) {
 					return false
 				}
 			}
-			if _, ok := s.wecomCLICredential(r.Context(), grant); !ok {
+			if _, ok := s.wecomCLICredential(ctx, grant); !ok {
 				return false
 			}
 			resources := wecomOfficeResources(officeSource, result)
@@ -187,7 +198,7 @@ func (s *Server) wecomCLIRelay(w http.ResponseWriter, r *http.Request) {
 				return true
 			}
 			store, ok := s.Engines.(channelCLIHistoryStore)
-			return ok && store.ChannelCLIOfficeEvidence(r.Context(), grant.Identity, grant.Binding.ID, officeSource, resources) == nil
+			return ok && store.ChannelCLIOfficeEvidence(ctx, grant.Identity, grant.Binding.ID, officeSource, resources) == nil
 		}
 	}
 	client := &http.Client{Timeout: 60 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}

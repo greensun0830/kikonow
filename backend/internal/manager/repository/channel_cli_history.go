@@ -7,14 +7,21 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 
 	"github.com/unrealm-ai/kikonow/backend/internal/manager/service"
 )
 
+func rollbackChannelCLI(tx *sql.Tx, result *error) {
+	if err := tx.Rollback(); err != nil && !errors.Is(err, sql.ErrTxDone) {
+		*result = errors.Join(*result, fmt.Errorf("rollback channel CLI transaction: %w", err))
+	}
+}
+
 // Authorize the exact provider conversation before its history is fetched.
 // Native CLI reads use the existing frozen grant and lineage policy without
 // creating a KIKO shared-history query or consuming that tool's page budget.
-func (s *Store) ChannelCLIHistory(ctx context.Context, id service.DelegationIdentity, provider, binding, chat string) (string, error) {
+func (s *Store) ChannelCLIHistory(ctx context.Context, id service.DelegationIdentity, provider, binding, chat string) (grant string, err error) {
 	input, err := s.SharedHistoryInput(ctx, id)
 	if err != nil {
 		return "", err
@@ -29,8 +36,7 @@ func (s *Store) ChannelCLIHistory(ctx context.Context, id service.DelegationIden
 	if err != nil {
 		return "", err
 	}
-	defer func() { _ = tx.Rollback() }()
-	var grant string
+	defer rollbackChannelCLI(tx, &err)
 	err = tx.QueryRowContext(ctx, `
  SELECT id FROM manager_group_history_grants WHERE input_id=$1 AND session_id=$2
  AND source_ref->>'provider'=$3 AND source_ref->>'binding_id'=$4 AND source_ref->>'external_id'=$5 AND manager_shared_history_grant_allowed(id)
@@ -89,7 +95,7 @@ func cliCurrentDMQuery(ctx context.Context, db interface {
 
 // Record only provider identifiers, never message bodies or credentials.
 // An identifier is usable only in the originating Input with live authorization.
-func (s *Store) ChannelCLIHistoryEvidence(ctx context.Context, id service.DelegationIdentity, provider, binding, chat, grant string, resources []string) error {
+func (s *Store) ChannelCLIHistoryEvidence(ctx context.Context, id service.DelegationIdentity, provider, binding, chat, grant string, resources []string) (err error) {
 	input, err := s.SharedHistoryInput(ctx, id)
 	if err != nil {
 		return err
@@ -101,7 +107,7 @@ func (s *Store) ChannelCLIHistoryEvidence(ctx context.Context, id service.Delega
 	if err != nil {
 		return err
 	}
-	defer func() { _ = tx.Rollback() }()
+	defer rollbackChannelCLI(tx, &err)
 	var locked string
 	if err = tx.QueryRowContext(ctx, `SELECT id FROM manager_inputs WHERE id=$1 AND status='started' FOR SHARE`, input).Scan(&locked); err != nil {
 		return service.Fail("history_source_forbidden", 403, "执行已结束")
@@ -140,26 +146,36 @@ func (s *Store) ChannelCLIHistoryEvidence(ctx context.Context, id service.Delega
 	return tx.Commit()
 }
 
+type cliHistorySource struct{ chat, grant string }
+
+// Release the query connection before revalidating the sources.
+func (s *Store) cliHistorySources(ctx context.Context, input, provider, binding, resource string) (sources []cliHistorySource, err error) {
+	rows, err := s.DB.QueryContext(ctx, `SELECT source_ref,COALESCE(grant_id::text,'') FROM manager_channel_cli_history_resources WHERE input_id=$1 AND provider=$2 AND binding_id=$3 AND resource_id_hash=$4 AND source_kind='history' AND (grant_id IS NULL OR manager_shared_history_grant_allowed(grant_id))`, input, provider, binding, cliResourceHash(resource))
+	if err != nil {
+		return nil, err
+	}
+	defer func() {
+		if closeErr := rows.Close(); closeErr != nil {
+			err = errors.Join(err, closeErr)
+		}
+	}()
+	for rows.Next() {
+		var v cliHistorySource
+		if err = rows.Scan(&v.chat, &v.grant); err != nil {
+			return nil, err
+		}
+		sources = append(sources, v)
+	}
+	return sources, rows.Err()
+}
+
 func (s *Store) ChannelCLIHistoryResource(ctx context.Context, id service.DelegationIdentity, provider, binding, resource string) (string, string, error) {
 	input, err := s.SharedHistoryInput(ctx, id)
 	if err != nil {
 		return "", "", err
 	}
-	rows, err := s.DB.QueryContext(ctx, `SELECT source_ref,COALESCE(grant_id::text,'') FROM manager_channel_cli_history_resources WHERE input_id=$1 AND provider=$2 AND binding_id=$3 AND resource_id_hash=$4 AND source_kind='history' AND (grant_id IS NULL OR manager_shared_history_grant_allowed(grant_id))`, input, provider, binding, cliResourceHash(resource))
+	sources, err := s.cliHistorySources(ctx, input, provider, binding, resource)
 	if err != nil {
-		return "", "", err
-	}
-	type source struct{ chat, grant string }
-	var sources []source
-	for rows.Next() {
-		var v source
-		if err = rows.Scan(&v.chat, &v.grant); err != nil {
-			_ = rows.Close()
-			return "", "", err
-		}
-		sources = append(sources, v)
-	}
-	if err = errors.Join(rows.Err(), rows.Close()); err != nil {
 		return "", "", err
 	}
 	for _, v := range sources {
@@ -184,7 +200,7 @@ func cliResourceHash(resource string) string {
 // Office media and asynchronous task IDs use the same transient evidence
 // store, but never grant chat-history access. The caller has already verified
 // the binding's current capability and provider credential.
-func (s *Store) ChannelCLIOfficeEvidence(ctx context.Context, id service.DelegationIdentity, binding, route string, resources []string) error {
+func (s *Store) ChannelCLIOfficeEvidence(ctx context.Context, id service.DelegationIdentity, binding, route string, resources []string) (err error) {
 	if len(resources) == 0 {
 		return nil
 	}
@@ -199,7 +215,7 @@ func (s *Store) ChannelCLIOfficeEvidence(ctx context.Context, id service.Delegat
 	if err != nil {
 		return err
 	}
-	defer func() { _ = tx.Rollback() }()
+	defer rollbackChannelCLI(tx, &err)
 	var locked string
 	if err = tx.QueryRowContext(ctx, `SELECT id FROM manager_inputs WHERE id=$1 AND status='started' FOR SHARE`, input).Scan(&locked); err != nil {
 		return service.Fail("capability_forbidden", 403, "执行已结束")
