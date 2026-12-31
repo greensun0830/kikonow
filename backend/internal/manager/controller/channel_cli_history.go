@@ -50,6 +50,36 @@ func feishuHistoryAccess(method string, target *url.URL) cliHistoryAccess {
 	return cliHistoryAccess{valid: true}
 }
 
+func feishuMessageScopes(ids []string, quotedLookup bool) ([]cliHistoryAccess, bool) {
+	if len(ids) == 0 || len(ids) > 100 {
+		return nil, false
+	}
+	var accesses []cliHistoryAccess
+	for _, id := range ids {
+		if !strings.HasPrefix(id, "om_") {
+			return accesses, false
+		}
+		accesses = append(accesses, cliHistoryAccess{resource: id, read: true, valid: true, quotedLookup: quotedLookup})
+	}
+	return accesses, true
+}
+
+func feishuSearchScopes(raw json.RawMessage) ([]cliHistoryAccess, bool) {
+	var filter map[string]json.RawMessage
+	var chats []string
+	if json.Unmarshal(raw, &filter) != nil || json.Unmarshal(filter["chat_ids"], &chats) != nil || len(chats) == 0 || len(chats) > 50 {
+		return nil, false
+	}
+	var accesses []cliHistoryAccess
+	for _, chat := range chats {
+		if !strings.HasPrefix(chat, "oc_") {
+			return nil, false
+		}
+		accesses = append(accesses, cliHistoryAccess{chat: chat, read: true, valid: true})
+	}
+	return accesses, true
+}
+
 // Classify official compound IM endpoints by every chat/message identifier.
 // Normalize JSON before upstream forwarding to give both parsers identical keys.
 func feishuHistoryScopes(method string, target *url.URL, body []byte) ([]cliHistoryAccess, []byte, bool) {
@@ -57,28 +87,12 @@ func feishuHistoryScopes(method string, target *url.URL, body []byte) ([]cliHist
 	if _, err := url.ParseQuery(target.RawQuery); err != nil {
 		return nil, body, false
 	}
-	var accesses []cliHistoryAccess
-	byIDs := func(ids []string) bool {
-		if len(ids) == 0 || len(ids) > 100 {
-			return false
-		}
-		for _, id := range ids {
-			if !strings.HasPrefix(id, "om_") {
-				return false
-			}
-			accesses = append(accesses, cliHistoryAccess{resource: id, read: true, valid: true})
-		}
-		return true
-	}
 	if method == "GET" && route == "/open-apis/im/v1/messages/mget" {
 		var ids []string
 		for _, v := range target.Query()["message_ids"] {
 			ids = append(ids, strings.Split(v, ",")...)
 		}
-		valid := byIDs(ids)
-		for i := range accesses {
-			accesses[i].quotedLookup = true
-		}
+		accesses, valid := feishuMessageScopes(ids, true)
 		return accesses, body, valid
 	}
 	if method == "GET" && strings.HasPrefix(route, "/open-apis/im/v1/files/") && strings.HasSuffix(route, "/folder") {
@@ -109,16 +123,9 @@ func feishuHistoryScopes(method string, target *url.URL, body []byte) ([]cliHist
 			return nil, body, false
 		}
 		if route == "/open-apis/im/v1/messages/search" {
-			var filter map[string]json.RawMessage
-			var chats []string
-			if json.Unmarshal(fields["filter"], &filter) != nil || json.Unmarshal(filter["chat_ids"], &chats) != nil || len(chats) == 0 || len(chats) > 50 {
+			accesses, valid := feishuSearchScopes(fields["filter"])
+			if !valid {
 				return nil, body, false
-			}
-			for _, chat := range chats {
-				if !strings.HasPrefix(chat, "oc_") {
-					return nil, body, false
-				}
-				accesses = append(accesses, cliHistoryAccess{chat: chat, read: true, valid: true})
 			}
 			return accesses, normalized, true
 		}
@@ -145,7 +152,7 @@ func feishuHistoryScopes(method string, target *url.URL, body []byte) ([]cliHist
 				ids = append(ids, id)
 			}
 		}
-		valid := byIDs(ids)
+		accesses, valid := feishuMessageScopes(ids, false)
 		return accesses, normalized, valid
 	}
 	a := feishuHistoryAccess(method, target)
@@ -316,7 +323,10 @@ func feishuHistoryPageForChat(raw []byte, chat string) []byte {
 		}
 	}
 	page.Data.Items = items
-	result, _ := json.Marshal(page)
+	result, err := json.Marshal(page)
+	if err != nil {
+		return nil
+	}
 	return result
 }
 
@@ -650,6 +660,9 @@ func feishuHistoryWithoutQuotes(raw []byte, quotes map[string]string) []byte {
 		}
 	}
 	page.Data.Items = kept
-	out, _ := json.Marshal(page)
+	out, err := json.Marshal(page)
+	if err != nil {
+		return nil
+	}
 	return out
 }
