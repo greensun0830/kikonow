@@ -1,6 +1,6 @@
 import { feishuCLIRequestBodyLimit, feishuShellEnvironment, relayFeishuCLI } from './feishu-cli.js';
 import { isKikoCLIPath, kikoCLIShellEnvironment, relayKikoCLI, videoCLIPath } from './kiko-cli.js';
-import { relayWecomToken, wecomShellEnvironment } from './wecom-cli.js';
+import { relayWecomCLI, wecomShellEnvironment } from './wecom-cli.js';
 import { cliEnvironment, coversCLI } from './cli.js';
 import { ProcessFailure } from './process/result.js';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
@@ -168,6 +168,7 @@ export async function startHttp(options: {
   let closing = false;
   let managing = false;
   let admissions = 0;
+  let cliAdmissions = 0;
   config.cli = async (turn, signal, prior) => {
     const captured = window;
     if (closing || !captured?.open || captured.turn_id !== turn)
@@ -182,14 +183,25 @@ export async function startHttp(options: {
     return { digest, ...result };
   };
   const socket = join(config.runtime_directory, 'm.sock');
-  const activity = () =>
-    processes.activity({
+  const activity = async () => {
+    const state = await processes.activity({
       source,
       local_revision: window?.control_revision ?? 1,
       stop_gate: window?.open
         ? null
         : { action_id: config.executor_boot_id, revision: window?.control_revision ?? 1 },
     });
+    return { ...state, pending_writes: state.pending_writes + cliAdmissions };
+  };
+
+  async function withCLIAdmission(run: () => Promise<void>): Promise<void> {
+    cliAdmissions++;
+    try {
+      await run();
+    } finally {
+      cliAdmissions--;
+    }
+  }
 
   // Start closed. Discovery does not grant tool execution.
   await activity();
@@ -228,14 +240,18 @@ export async function startHttp(options: {
       return;
     }
     const path = request.url ?? '';
+    const { kikoCLIBackend } = options;
+    const { kiko_cli_grant } = captured;
     // Only this already-admitted video request may finish in a later turn.
-    await relayKikoCLI(
-      path,
-      response,
-      options.kikoCLIBackend,
-      captured.kiko_cli_grant,
-      payload,
-      () => !closing && (window === captured || (path === videoCLIPath && sameOwner(captured))),
+    await withCLIAdmission(() =>
+      relayKikoCLI(
+        path,
+        response,
+        kikoCLIBackend,
+        kiko_cli_grant,
+        payload,
+        () => !closing && (window === captured || (path === videoCLIPath && sameOwner(captured))),
+      ),
     );
   }
 
@@ -255,16 +271,21 @@ export async function startHttp(options: {
         json(response, 403, { error: 'execution_window_closed' });
         return true;
       }
-      await relayFeishuCLI(
-        request,
-        response,
-        options.feishuCLIBackend,
-        captured.feishu_cli_grant,
-        payload,
+      const { feishuCLIBackend } = options;
+      const { feishu_cli_grant } = captured;
+      await withCLIAdmission(() =>
+        relayFeishuCLI(
+          request,
+          response,
+          feishuCLIBackend,
+          feishu_cli_grant,
+          payload,
+          () => !closing && window === captured,
+        ),
       );
       return true;
     }
-    if (request.method === 'POST' && request.url === '/wecom-cli/token') {
+    if (request.url?.startsWith('/wecom-cli/')) {
       if (
         closing ||
         !options.wecomCLIBackend ||
@@ -275,11 +296,22 @@ export async function startHttp(options: {
         json(response, 403, { error: 'wecom_binding_unavailable' });
         return true;
       }
-      await relayWecomToken(
-        response,
-        options.wecomCLIBackend,
-        captured.wecom_cli_grant,
-        () => !closing && window === captured,
+      const payload = await body(request, 100 * 1024 * 1024);
+      if (window !== captured) {
+        json(response, 403, { error: 'execution_window_closed' });
+        return true;
+      }
+      const { wecomCLIBackend } = options;
+      const { wecom_cli_grant } = captured;
+      await withCLIAdmission(() =>
+        relayWecomCLI(
+          request,
+          response,
+          wecomCLIBackend,
+          wecom_cli_grant,
+          payload,
+          () => !closing && window === captured,
+        ),
       );
       return true;
     }
