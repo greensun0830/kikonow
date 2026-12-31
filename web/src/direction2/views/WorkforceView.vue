@@ -119,10 +119,20 @@ const statusCounts = ref<AgentStatusCounts>();
 let directoryRequest: AbortController | undefined;
 const detailLoading=ref(false),detailError=ref('');
 let detailSequence=0;
-async function loadCreateModels(){
- if(!realPlatform)return;const w=activeWorkspaceId.value;
- try{const rows=await workforcePlatformResources.listModels(w);if(w===activeWorkspaceId.value)modelsCatalog.value=rows.map(m=>({...m,enabled:m.selectable}));}
- catch(e){if(w===activeWorkspaceId.value)message.warning(e instanceof Error?e.message:t('workforce.view.modelsLoadFailed'));}
+let modelRequest: AbortController | undefined;
+async function loadCreateModels() {
+  if (!realPlatform) return;
+  const workspace = activeWorkspaceId.value;
+  modelRequest?.abort();
+  modelRequest = new AbortController();
+  const { signal } = modelRequest;
+  const current = () => !signal.aborted && workspace === activeWorkspaceId.value;
+  try {
+    const rows = await workforcePlatformResources.listModels(workspace, signal);
+    if (current()) modelsCatalog.value = rows.map(m => ({ ...m, enabled: m.selectable }));
+  } catch (e) {
+    if (current()) message.warning(e instanceof Error ? e.message : t('workforce.view.modelsLoadFailed'));
+  }
 }
 function changeEmployeePage(page: number) {
   void loadWorkforceData(false, page);
@@ -761,6 +771,7 @@ onMounted(() => {
 
 onUnmounted(() => {
   directoryRequest?.abort();
+  modelRequest?.abort();
   workforceDisposed=true; workforceLoadSequence+=1;detailSequence+=1;
   d2DraftGuard?.unregister(draftGuardHandler);
   channelsTabRef.value?.stopQrTimers();
@@ -769,6 +780,7 @@ onUnmounted(() => {
 
 watch(activeWorkspaceId, () => {
   if(!realPlatform)return;
+  modelRequest?.abort();
   workforceLoadSequence+=1;detailSequence+=1;employeePage.value=1;detailLoading.value=false;detailError.value='';showCreateModal.value=false;modelsCatalog.value=[];savingBasicsSection.value=null;
   statusCounts.value = undefined; employeeTotal.value = 0; hasLoadedOnce.value = false;
   employees.value=[]; currentEditingEmp.value=null; originalEmpSnapshot.value='';
