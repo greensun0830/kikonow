@@ -86,7 +86,11 @@ func TestWecomProviderRelayPreservesFileBytesAndNeverReturnsToken(t *testing.T) 
 		if r.Header.Get("Authorization") != "Bearer "+token || r.Header.Get("Range") != "bytes=0-31" || r.Header.Get("Content-Type") != "multipart/form-data; boundary=boundary" {
 			t.Error("incorrect provider request headers")
 		}
-		data, _ := io.ReadAll(r.Body)
+		data, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Errorf("read provider request: %v", err)
+			return
+		}
 		if string(data) != payload {
 			t.Error("multipart altered")
 		}
@@ -94,7 +98,9 @@ func TestWecomProviderRelayPreservesFileBytesAndNeverReturnsToken(t *testing.T) 
 		w.Header().Set("Content-Disposition", `attachment; filename="fixture.pdf"`)
 		w.Header().Set("Content-Range", "bytes 0-15/16")
 		w.WriteHeader(206)
-		_, _ = w.Write(response)
+		if _, err := w.Write(response); err != nil {
+			t.Errorf("write provider response: %v", err)
+		}
 	}))
 	defer upstream.Close()
 	call := func(check func([]byte) bool) *httptest.ResponseRecorder {

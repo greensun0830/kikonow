@@ -131,26 +131,30 @@ func (s *Store) NotifyVideo(ctx context.Context, tx *sql.Tx, id, status string) 
 			return err
 		}
 	}
+	st := sessionTx{ctx: ctx, tx: tx, target: service.Target{Workspace: workspace, Session: session, Conversation: conversation}}
+	return st.queueVideoCompletion(source, id, status, card)
+}
+
+func (st *sessionTx) queueVideoCompletion(source, id, status string, card cardBinding) error {
 	msg := "原请求 " + id + " 的视频生成失败，未扣积分。请回报结果。"
 	if status == "ready" {
 		msg = "视频生成已完成。已保存固定原片 outputs/videos/" + id + ".mp4 。请按原任务要求继续剪辑或交付成片。"
 	}
 	var seq int64
-	if err = tx.QueryRowContext(ctx, "UPDATE manager_sessions SET last_input_seq=last_input_seq+1 WHERE id=$1 RETURNING last_input_seq", session).Scan(&seq); err != nil {
+	if err := st.tx.QueryRowContext(st.ctx, "UPDATE manager_sessions SET last_input_seq=last_input_seq+1 WHERE id=$1 RETURNING last_input_seq", st.target.Session).Scan(&seq); err != nil {
 		return err
 	}
 	in := service.NewID()
-	_, err = tx.ExecContext(ctx, `INSERT INTO manager_inputs(id,workspace_id,session_id,submitted_by,channel_principal_id,channel_generation,trigger_event_id,admission_epoch,web_group_member_epoch,delegated_from_input_id,seq,text,source_kind,delivery_mode,trigger_agent_loop,context_state,video_generation_id)
+	_, err := st.tx.ExecContext(st.ctx, `INSERT INTO manager_inputs(id,workspace_id,session_id,submitted_by,channel_principal_id,channel_generation,trigger_event_id,admission_epoch,web_group_member_epoch,delegated_from_input_id,seq,text,source_kind,delivery_mode,trigger_agent_loop,context_state,video_generation_id)
  SELECT $2,workspace_id,session_id,submitted_by,channel_principal_id,channel_generation,trigger_event_id,admission_epoch,web_group_member_epoch,delegated_from_input_id,$3,$4,'system','queue',true,'pending',$5 FROM manager_inputs WHERE id=$1`, source, in, seq, msg, id)
 	if err != nil {
 		return err
 	}
 	if card.ID != "" {
-		if _, err = tx.ExecContext(ctx, "INSERT INTO manager_task_card_inputs(input_id,task_id,edition) VALUES($1,$2,$3)", in, card.ID, card.Edition); err != nil {
+		if _, err = st.tx.ExecContext(st.ctx, "INSERT INTO manager_task_card_inputs(input_id,task_id,edition) VALUES($1,$2,$3)", in, card.ID, card.Edition); err != nil {
 			return err
 		}
 	}
-	st := sessionTx{ctx: ctx, tx: tx, target: service.Target{Workspace: workspace, Session: session, Conversation: conversation}}
 	v, err := st.Input(in)
 	if err != nil {
 		return err
