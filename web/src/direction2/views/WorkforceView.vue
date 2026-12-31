@@ -239,22 +239,18 @@ function syncServerFieldIntoSnapshot<K extends keyof DigitalEmployee>(
   const syncKeys = Array.from(new Set<keyof DigitalEmployee>([...fields,
     ...(realPlatform && fields.includes('channels' as K) ? ['channelReadErrors'] as const : []),
     ...(!realPlatform || editsAgent ? ['version','etag','configVersion','modelAvailable'] as const : [])]));
-  const masterEmp = employees.value.find(e => e.id === empId);
-  if (masterEmp) {
-    for (const f of syncKeys) {
-      (masterEmp as unknown as Record<string, unknown>)[f as string] = structuredClone(saved[f]);
+  function copyFields(target: DigitalEmployee, omit: readonly (keyof DigitalEmployee)[] = []) {
+    for (const key of syncKeys) {
+      if (!omit.includes(key)) Object.assign(target, { [key]: structuredClone(saved[key]) });
     }
   }
+  const masterEmp = employees.value.find(e => e.id === empId);
+  if (masterEmp) copyFields(masterEmp);
   if (currentEditingEmp.value?.id === empId) {
-    for (const f of syncKeys) {
-      if (preserveDraft.includes(f)) continue;
-      (currentEditingEmp.value as unknown as Record<string, unknown>)[f as string] = structuredClone(saved[f]);
-    }
+    copyFields(currentEditingEmp.value, preserveDraft);
     try {
       const snap = JSON.parse(originalEmpSnapshot.value || '{}') as DigitalEmployee;
-      for (const f of syncKeys) {
-        (snap as unknown as Record<string, unknown>)[f as string] = structuredClone(saved[f]);
-      }
+      copyFields(snap);
       originalEmpSnapshot.value = JSON.stringify(snap);
       isDirty.value = JSON.stringify(currentEditingEmp.value) !== originalEmpSnapshot.value;
     } catch {
