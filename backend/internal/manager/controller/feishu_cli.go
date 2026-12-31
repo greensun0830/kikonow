@@ -114,6 +114,15 @@ func (s *Server) feishuCLICredential(ctx context.Context, grant feishuCLIGrant) 
 	return secret, true
 }
 
+type feishuHistorySource struct{ chat, grant string }
+
+type feishuHistoryScope struct {
+	sources        []feishuHistorySource
+	requiredQuotes map[string]string
+	quoteDownloads map[string]bool
+	requestedIDs   map[string]bool
+}
+
 func (s *Server) feishuCLIRelay(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	raw := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
@@ -146,49 +155,19 @@ func (s *Server) feishuCLIRelay(w http.ResponseWriter, r *http.Request) {
 	}
 	body = normalized
 	target.RawQuery = target.Query().Encode()
-	type source struct{ chat, grant string }
-	var sources []source
-	requiredQuotes := map[string]string{}
-	quoteDownloads := map[string]bool{}
-	requestedIDs := map[string]bool{}
-	for _, a := range accesses {
-		if a.quotedLookup {
-			requestedIDs[a.resource] = true
-		}
-		chat, query, allowed := s.authorizeCLIHistory(ctx, grant, "feishu", a)
-		if !allowed && (a.quotedLookup || a.quotedAttachment) && a.valid {
-			if store, ok := s.Engines.(channelCLIHistoryStore); ok {
-				var err error
-				if a.quotedLookup {
-					chat, query, err = store.ChannelCLIQuotedMessage(ctx, grant.Identity, grant.Binding.ID, a.resource)
-					if err == nil {
-						requiredQuotes[a.resource] = chat
-					}
-				} else {
-					chat, query, err = store.ChannelCLIQuoteAttachment(ctx, grant.Identity, grant.Binding.ID, a.resource)
-					if err == nil {
-						quoteDownloads[a.resource] = true
-					}
-				}
-				allowed = err == nil
-			}
-		}
-		if !allowed {
-			feishuCLIError(w, 403, "Conversation history is not authorized")
-			return
-		}
-		if _, quoteOnly := requiredQuotes[a.resource]; a.read && !quoteOnly && !quoteDownloads[a.resource] && !slices.Contains(sources, source{chat, query}) {
-			sources = append(sources, source{chat, query})
-		}
+	scope, allowed := s.authorizeFeishuHistory(ctx, grant, accesses)
+	if !allowed {
+		feishuCLIError(w, 403, "Conversation history is not authorized")
+		return
 	}
 	collect := feishuMayCollectEvidence(r.Method, target.Path)
 	var check func([]byte) bool
-	if len(sources) > 0 || len(requiredQuotes) > 0 || len(quoteDownloads) > 0 {
+	if len(scope.sources) > 0 || len(scope.requiredQuotes) > 0 || len(scope.quoteDownloads) > 0 {
 		check = func(raw []byte) bool {
-			if !feishuQuotedMessagesMatch(raw, requiredQuotes, requestedIDs) {
+			if !feishuQuotedMessagesMatch(raw, scope.requiredQuotes, scope.requestedIDs) {
 				return false
 			}
-			if len(requiredQuotes) > 0 || len(quoteDownloads) > 0 {
+			if len(scope.requiredQuotes) > 0 || len(scope.quoteDownloads) > 0 {
 				store, ok := s.Engines.(channelCLIHistoryStore)
 				if !ok {
 					return false
@@ -196,12 +175,12 @@ func (s *Server) feishuCLIRelay(w http.ResponseWriter, r *http.Request) {
 				if _, ok = s.feishuCLICredential(ctx, grant); !ok {
 					return false
 				}
-				for message := range quoteDownloads {
+				for message := range scope.quoteDownloads {
 					if _, _, err := store.ChannelCLIQuoteAttachment(ctx, grant.Identity, grant.Binding.ID, message); err != nil {
 						return false
 					}
 				}
-				for message := range requiredQuotes {
+				for message := range scope.requiredQuotes {
 					// Provider errors have no item and may not issue download evidence.
 					if !slices.Contains(cliHistoryResources("feishu", raw), message) {
 						if _, _, err := store.ChannelCLIQuotedMessage(ctx, grant.Identity, grant.Binding.ID, message); err != nil {
@@ -214,21 +193,21 @@ func (s *Server) feishuCLIRelay(w http.ResponseWriter, r *http.Request) {
 					}
 				}
 			}
-			ordinaryRaw := feishuHistoryWithoutQuotes(raw, requiredQuotes)
-			if collect && len(sources) > 0 {
+			ordinaryRaw := feishuHistoryWithoutQuotes(raw, scope.requiredQuotes)
+			if collect && len(scope.sources) > 0 {
 				var chats []string
-				for _, src := range sources {
+				for _, src := range scope.sources {
 					chats = append(chats, src.chat)
 				}
 				if !feishuPageMatchesChats(ordinaryRaw, chats) {
 					return false
 				}
 			}
-			for _, src := range sources {
+			for _, src := range scope.sources {
 				// A multi-chat result may contain identifiers from several groups.
 				// Associate each only with the group explicitly returned by the provider.
 				selected := ordinaryRaw
-				if len(sources) > 1 {
+				if len(scope.sources) > 1 {
 					selected = feishuHistoryPageForChat(ordinaryRaw, src.chat)
 				}
 				if !s.recordCLIHistory(ctx, grant, "feishu", src.chat, src.grant, selected, collect) {
@@ -240,6 +219,45 @@ func (s *Server) feishuCLIRelay(w http.ResponseWriter, r *http.Request) {
 	}
 
 	feishuCLIUpstream(ctx, w, r, target.String(), auth, grant.Binding.AppID, secret, body, check, collect)
+}
+
+func (s *Server) authorizeFeishuHistory(ctx context.Context, grant feishuCLIGrant, accesses []cliHistoryAccess) (feishuHistoryScope, bool) {
+	scope := feishuHistoryScope{
+		requiredQuotes: map[string]string{},
+		quoteDownloads: map[string]bool{},
+		requestedIDs:   map[string]bool{},
+	}
+	for _, a := range accesses {
+		if a.quotedLookup {
+			scope.requestedIDs[a.resource] = true
+		}
+		chat, query, allowed := s.authorizeCLIHistory(ctx, grant, "feishu", a)
+		if !allowed && (a.quotedLookup || a.quotedAttachment) && a.valid {
+			if store, ok := s.Engines.(channelCLIHistoryStore); ok {
+				var err error
+				if a.quotedLookup {
+					chat, query, err = store.ChannelCLIQuotedMessage(ctx, grant.Identity, grant.Binding.ID, a.resource)
+					if err == nil {
+						scope.requiredQuotes[a.resource] = chat
+					}
+				} else {
+					chat, query, err = store.ChannelCLIQuoteAttachment(ctx, grant.Identity, grant.Binding.ID, a.resource)
+					if err == nil {
+						scope.quoteDownloads[a.resource] = true
+					}
+				}
+				allowed = err == nil
+			}
+		}
+		if !allowed {
+			return feishuHistoryScope{}, false
+		}
+		source := feishuHistorySource{chat, query}
+		if _, quoteOnly := scope.requiredQuotes[a.resource]; a.read && !quoteOnly && !scope.quoteDownloads[a.resource] && !slices.Contains(scope.sources, source) {
+			scope.sources = append(scope.sources, source)
+		}
+	}
+	return scope, true
 }
 
 func feishuCLIUpstream(ctx context.Context, w http.ResponseWriter, r *http.Request, endpoint, auth, appID, secret string, body []byte, check func([]byte) bool, redact bool) {
